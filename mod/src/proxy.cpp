@@ -581,7 +581,7 @@ struct TexBones { IDirect3DTexture9* t; float b[16][12]; long seq; }; static Tex
 // bones and those of the equipment models sitting on the player are turned about the vertical axis through the character's
 // position, by the angle between the skeleton's heading and the head's look direction. Nothing in the game's own objects changes.
 static uint16_t g_slotSeen[16 * 1024];   // per first texel of a skeleton: the camera frame it was last drawn with
-struct EqSlot { int idx; long seq; bool head; }; static EqSlot g_eqSlot[16]; static float g_plBone0Raw[12]; static int g_fpTurn = -1;
+struct EqSlot { int idx; long seq; bool head, aimHide; }; static EqSlot g_eqSlot[16]; static float g_plBone0Raw[12]; static int g_fpTurn = -1;
 // what was written, bone by bone, and what the game had there: a bone the game has not rewritten since is put back before
 // anything else (the game does not rewrite every bone every frame; 121 turned those again and again, and turned stale ones for good)
 struct TurnRec { int idx, n; float raw[96][12], wr[96][12]; }; static TurnRec g_turnRecT[4][17]; static TurnRec* g_turnRec = g_turnRecT[0]; static bool g_turnDirtyT[4]; volatile bool g_fpTurnDirty;
@@ -589,14 +589,14 @@ struct TurnRec { int idx, n; float raw[96][12], wr[96][12]; }; static TurnRec g_
 // texture; how old the bound bone texture was at the player's draws; and whether it changed between the left and right replay
 static volatile long g_dgStalePl, g_dgStaleEq, g_dgUnlock, g_dgDepth[6], g_dgEyeMis, g_dgNoTex, g_dgFrames; static void* g_dgTexSeen[6]; static int g_dgTexN; static char g_dgOrder[64]; static int g_dgOrderN;
 struct ChrT { float x, y, z; }; static ChrT g_chrT[32]; static volatile int g_chrN;   // other characters' bone-0 places (scale 200+)
-struct Snap { float tex[16][1024][4]; int rows; long seq; int nEq; int eq[16]; bool eqHead[16]; volatile bool ready; IDirect3DTexture9* owner; };
+struct Snap { float tex[16][1024][4]; int rows; long seq; int nEq; int eq[16]; bool eqHead[16], eqAimHide[16]; volatile bool ready; IDirect3DTexture9* owner; };
 static IDirect3DTexture9* g_btCur; static Snap g_snap[6]; static Snap* volatile g_snapNew;
 // build 124: whose equipment. A worn or carried piece is driven by one of the player's joints, so one of its first bones stays in a
 // fixed relation to one of the player's bones (inverse(player bone) x piece bone is constant) while the player moves; nothing of
 // another character can do that. A piece is the player's once that has held over 60 units of the player's own movement; it is
 // re-tested when the relation breaks (drawn, sheathed) and dropped after 150 units of movement without one, or 170 away.
 // (123 went by a steady distance, which simulated or swinging pieces fail - they stayed unturned beside the turned body.)
-struct Trk { int idx; bool owned, refOk, head; float sc; int nb, frames; uint64_t alive[4]; float ref[4][48][12]; float path, bad, refRoot[3], refPsi, refT[48][3]; int away; long seq; };
+struct Trk { int idx; bool owned, refOk, head; float sc; int nb, frames; uint64_t alive[4]; float ref[4][48][12]; float path, bad, refRoot[3], refPsi, refT[48][3]; int away; long seq; bool aimOn, aimHide; int aimMask; float aimRef[3][12]; };
 // relations seen on pieces that were the player's (piece bone, player bone, the constant): a piece showing one again is the player's
 // at once - a sheathed bow is back without the player having to walk first
 struct RelMem { int pb, b; float C[12]; }; static RelMem g_relMem[48]; static int g_relN, g_relNext;
@@ -682,13 +682,34 @@ static void FpTurnSkeletons(float* tex, int rows, int ti) {
             t->owned = true; t->bad = 0; } }
         else { t->bad += step < 12.0f ? step : 12.0f; t->refOk = false; t->path = 0;   // relation broken: start again from this frame
             if (t->owned && t->bad > 150.0f) { t->owned = false; Log("fp: equipment at bone texture %d,%d no longer follows the player", idx % 1024, idx / 1024); } }
-        if (t->idx && t->owned && nEq < 16) eq[nEq++] = { idx, now, t->head };
+        // build 151: while aiming, a piece is shown only when it follows a hand (bones 25 / 31: the arrow and the bow) and no longer
+        // follows the torso (bone 2: the quiver, and weapons on the back or the belt, stay with it). Watched from the start of each aim.
+        if (t->idx && t->owned) {
+            static const int kAimB[3] = { 2, 25, 31 };
+            if (dxr::GameViewZoomed()) {
+                float C3[3][12]; bool okc = true; const float* Sp = tex + idx * 4;
+                for (int k = 0; k < 3 && okc; k++) { const int b = kAimB[k]; if (!invOk[b]) { okc = false; break; } const float* Sb = tex + b * 12; const float* I = inv[b];
+                    for (int r = 0; r < 3; r++) { for (int c2 = 0; c2 < 3; c2++) C3[k][r * 4 + c2] = I[r * 3] * Sp[c2] + I[r * 3 + 1] * Sp[4 + c2] + I[r * 3 + 2] * Sp[8 + c2];
+                        C3[k][r * 4 + 3] = I[r * 3] * (Sp[3] - Sb[3]) + I[r * 3 + 1] * (Sp[7] - Sb[7]) + I[r * 3 + 2] * (Sp[11] - Sb[11]); } }
+                if (okc) {
+                    if (!t->aimOn) { t->aimOn = true; t->aimMask = 7; memcpy(t->aimRef, C3, sizeof C3); }
+                    else for (int k = 0; k < 3; k++) { if (!((t->aimMask >> k) & 1)) continue; bool same = true;
+                        for (int e2 = 0; e2 < 12 && same; e2++) same = fabsf(C3[k][e2] - t->aimRef[k][e2]) < ((e2 & 3) == 3 ? 0.012f : 0.005f);
+                        if (!same) t->aimMask &= ~(1 << k); }
+                    const bool hide = !((t->aimMask & 6) && !(t->aimMask & 1));
+                    if (hide != t->aimHide) Log("fp: while aiming, equipment at bone texture %d,%d is %s (follows%s%s%s)", idx % 1024, idx / 1024, hide ? "hidden" : "shown",
+                        (t->aimMask & 1) ? " the torso" : "", (t->aimMask & 2) ? " bone 25" : "", (t->aimMask & 4) ? " bone 31" : "");
+                    t->aimHide = hide;
+                } else t->aimHide = true;
+            } else { t->aimOn = false; t->aimHide = false; }
+        }
+        if (t->idx && t->owned && nEq < 16) eq[nEq++] = { idx, now, t->head, t->aimHide };
     }
-    for (int i = 0; i < 16; i++) g_eqSlot[i] = i < nEq ? eq[i] : EqSlot{ 0, 0, false };
+    for (int i = 0; i < 16; i++) g_eqSlot[i] = i < nEq ? eq[i] : EqSlot{ 0, 0, false, false };
     // build 126: the game's texture is left alone. The frame's bones (first 16 rows) are copied to a snapshot, the player's and the
     // player's equipment's bones are turned in that copy, and the render thread draws the player from it (see FpBindPlayerTex).
     static int which; Snap& sp = g_snap[which = (which + 1) % 6]; sp.ready = false;
-    const int rws = rows < 16 ? rows : 16; memcpy(sp.tex, tex, (size_t)rws * 16384); sp.rows = rws; sp.seq = now; sp.owner = g_btCur; sp.nEq = nEq; for (int i = 0; i < nEq; i++) { sp.eq[i] = eq[i].idx; sp.eqHead[i] = eq[i].head; }
+    const int rws = rows < 16 ? rows : 16; memcpy(sp.tex, tex, (size_t)rws * 16384); sp.rows = rws; sp.seq = now; sp.owner = g_btCur; sp.nEq = nEq; for (int i = 0; i < nEq; i++) { sp.eq[i] = eq[i].idx; sp.eqHead[i] = eq[i].head; sp.eqAimHide[i] = eq[i].aimHide; }
     float* st = (float*)sp.tex;
     float lx, lz;
     if (dxr::FpTurnBodyOn() && g_turnPath >= 60.0f && dxr::FpLookDir(&lx, &lz)) {
@@ -976,7 +997,7 @@ static int FpClipPre(IDirect3DDevice9* d) {
         skinnedDraw = skinned;
         if (!skinned && g_declCheck) return 0;
     }
-    const bool player = idx == 0; bool mine = player, onHead = false; for (int i = 0; i < S->nEq && !mine; i++) if (S->eq[i] == idx) { mine = true; onHead = S->eqHead[i]; }
+    const bool player = idx == 0; bool mine = player, onHead = false, aimHide = false; for (int i = 0; i < S->nEq && !mine; i++) if (S->eq[i] == idx) { mine = true; onHead = S->eqHead[i]; aimHide = S->eqAimHide[i]; }
     if (!mine) return 0;
     int rc = FpBindPlayerTex(d, v->samp, S) ? 4 : 0;
     if (v->shadow) return rc;
@@ -992,6 +1013,7 @@ static int FpClipPre(IDirect3DDevice9* d) {
     // build 149: aiming a bow (game view zoomed) bends the head and hair out of the head box. FpAimBody: 2 = the body is not drawn in
     // the eyes while aiming (the bow and arrow are equipment and stay), 1 = only what is near the eyes is cut (arms and hands stay).
     const int aimMode = (player || onHead) && dxr::GameViewZoomed() ? dxr::FpAimBody() : 0;
+    if (!player && !onHead && aimHide && dxr::GameViewZoomed() && dxr::FpAimBody() != 0) { static const float none[4] = { 0, 0, 0, -1 }; d->SetClipPlane(0, none); FpSetRS(d, D3DRS_CLIPPLANEENABLE, D3DCLIPPLANE0); return rc | 1; }   // build 151
     if (aimMode == 2) { static const float none[4] = { 0, 0, 0, -1 }; d->SetClipPlane(0, none); FpSetRS(d, D3DRS_CLIPPLANEENABLE, D3DCLIPPLANE0); return rc | 1; }
     if (onHead) {   // build 141: hair, beard, helmet - not drawn in the eyes at all (the shadow keeps them)
         static const float none[4] = { 0, 0, 0, -1 };   // clip space: w > 0 everywhere in view, so everything is cut
