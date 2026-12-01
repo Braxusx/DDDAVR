@@ -722,7 +722,7 @@ static void FpTurnSkeletons(float* tex, int rows, int ti) {
     }
     sp.ready = true; g_snapNew = &sp;
 }
-static const float kFpEyeUp = 9.0f, kFpEyeFwd = 8.0f; static volatile bool g_fpBoxOld;   // eyes from the head joint, game units
+static const float kFpEyeUp = 9.0f, kFpEyeFwd = 8.0f; static volatile int g_fpBoxSize;   // build 147: Ctrl+F11 test, head box sizes 0..4   // eyes from the head joint, game units
 // build 144: the eye point in the head, with the menu's adjustment. Build 145: in testing the head bone's second axis (U) moved the eye
 // sideways and U x F moved it up and down, so the menu's side goes along U and its height along U x F.
 static void FpEyePoint(const float* J, const float* U, const float* F, float* e) {
@@ -1015,10 +1015,13 @@ static int FpClipPre(IDirect3DDevice9* d) {
         // build 146: the box was built with U as the head's up and U x F as its side - in fact U is the side and U x F the up (found with
         // the eye menu), so the box lay on its side: one half of the head, face and hair was never cut. Ctrl+F11 (test) brings back the old box.
         float X[3] = { U[1] * F[2] - U[2] * F[1], U[2] * F[0] - U[0] * F[2], U[0] * F[1] - U[1] * F[0] };
-        if (!g_fpBoxOld) { const float t[3] = { U[0], U[1], U[2] }; memcpy(U, X, 12); memcpy(X, t, 12); }   // U = up, X = side
-        const float Pn[3] = { J[0] - U[0] * 4.0f, J[1] - U[1] * 4.0f, J[2] - U[2] * 4.0f };
+        { const float t[3] = { U[0], U[1], U[2] }; memcpy(U, X, 12); memcpy(X, t, 12); }   // U = up, X = side
+        // build 147: box sizes to try (Ctrl+F11): half width, reach in front of the head joint, and how far below the joint the neck cut is
+        static const float kBox[5][3] = { { 13, 17, 4 }, { 18, 22, 10 }, { 23, 26, 16 }, { 28, 30, 22 }, { 35, 35, 30 } };
+        const int bs = g_fpBoxSize < 0 || g_fpBoxSize > 4 ? 0 : g_fpBoxSize;
+        const float Pn[3] = { J[0] - U[0] * kBox[bs][2], J[1] - U[1] * kBox[bs][2], J[2] - U[2] * kBox[bs][2] };
         const float un = U[0] * Pn[0] + U[1] * Pn[1] + U[2] * Pn[2], xj = X[0] * J[0] + X[1] * J[1] + X[2] * J[2], fj = F[0] * J[0] + F[1] * J[1] + F[2] * J[2];
-        const float hw = 13.0f, hf = 17.0f;   // half width of the box, and how far it reaches in front of the head joint
+        const float hw = kBox[bs][0], hf = kBox[bs][1];   // half width of the box, and how far it reaches in front of the head joint
         const float wA[4] = { -U[0], -U[1], -U[2], un }, wUp[4] = { U[0], U[1], U[2], -un };
         const float wR[4] = { X[0], X[1], X[2], -xj - hw }, wL[4] = { -X[0], -X[1], -X[2], xj - hw };          // side >= hw / side <= -hw
         const float wRi[4] = { -X[0], -X[1], -X[2], xj + hw }, wLi[4] = { X[0], X[1], X[2], -xj + hw };       // |side| <= hw
@@ -2101,7 +2104,8 @@ static void FullRectTick() {
     static bool prev10; bool k10 = g_devKeys && ctrl && (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
     static bool prev9; bool k9 = g_devKeys && !ctrl && (GetAsyncKeyState(VK_F9) & 0x8000) != 0;   // build 031: UI hide test (tiny dot)
     {   static bool prevH; const bool kh = ctrl && (GetAsyncKeyState(VK_F11) & 0x8000) != 0;   // build 142 test, not behind DevKeys
-        if (kh && !prevH) { g_fpBoxOld = !g_fpBoxOld; dxr::ShowMessage(g_fpBoxOld ? L"Head cut: old (0.8.5)" : L"Head cut: new", 3.0); Log("fp: head cut test (Ctrl+F11): %s", g_fpBoxOld ? "old box (0.8.5)" : "new box"); }
+        if (kh && !prevH) { static const wchar_t* nm[5] = { L"Head box 1: 26 wide, 17 in front, neck 4 down (cm)", L"Head box 2: 36 wide, 22 in front, neck 10 down", L"Head box 3: 46 wide, 26 in front, neck 16 down", L"Head box 4: 56 wide, 30 in front, neck 22 down", L"Head box 5: 70 wide, 35 in front, neck 30 down" };
+            g_fpBoxSize = (g_fpBoxSize + 1) % 5; dxr::ShowMessage(nm[g_fpBoxSize], 3.0); Log("fp: head box test (Ctrl+F11): size %d", g_fpBoxSize + 1); }
         prevH = kh; }
     if (k9 && !prev9) { static const char* nm[] = { "off", "hide depth-tested UI (world markers)", "hide world-anchored UI (c4.z)" }; g_uiHideMode = (g_uiHideMode + 1) % 3; Log("ui hide test (F9): %d = %s", g_uiHideMode, nm[g_uiHideMode]); }
     prev9 = k9;
