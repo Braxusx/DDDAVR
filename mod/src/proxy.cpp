@@ -602,6 +602,26 @@ struct Trk { int idx; bool owned, refOk, head; float sc; int nb, frames; uint64_
 struct RelMem { int pb, b; float C[12]; }; static RelMem g_relMem[48]; static int g_relN, g_relNext;
 static Trk g_trk[20]; static float g_trkRoot[3], g_trkPsi; static float g_turnPath; static bool g_trkInit;
 static bool FpHeadFrame(const float* S, float* J, float* U, float* F);
+// build 155: the player's weapons, from the game itself (Steam DDDA.exe, see the bow write-up and the Ghidra export). The player actor
+// is [[0x018FA4EC] + 0x99C] (uPlayer, vtable 0x015E90D0). Its weapon instances: +0x3560 / +0x3564 primary (and second piece),
+// +0x3568 secondary (the bow), +0x356C quiver, +0x3570 the arrow on the string. Each is a model; uModel + 0xD8C holds its bone
+// palette handle (set when the model is bound, 0x00FFDDB0; turned into the skinning constant at 0x00FE4780):
+// bones << 24 | block << 12 | row, the block being 36 texels (12 bones) - so its place in the bone texture is row * 1024 + block * 36.
+static bool g_fpZPrev;
+static bool FpRd(uintptr_t a, void* out, size_t n) { SIZE_T got = 0; return a > 0x10000 && ReadProcessMemory(GetCurrentProcess(), (const void*)a, out, n, &got) && got == n; }
+static int FpWeaponSlots(int* idxOut /* [5] */) {
+    static uintptr_t base; if (!base) base = (uintptr_t)GetModuleHandleW(nullptr);
+    const uintptr_t rel = base - 0x00400000;
+    uint32_t mgr = 0, pl = 0, vt = 0;
+    if (!FpRd(0x018FA4EC + rel, &mgr, 4) || !FpRd(mgr + 0x99C, &pl, 4) || !FpRd(pl, &vt, 4)) return -1;
+    if (vt != 0x015E90D0 + rel) return -2;
+    int n = 0;
+    for (int k = 0; k < 5; k++) { idxOut[k] = -1; uint32_t inst = 0, h = 0;
+        if (!FpRd(pl + 0x3560 + 4 * k, &inst, 4) || !inst || !FpRd(inst + 0xD8C, &h, 4) || h == 0xFFFFFFFFu) continue;
+        const int row = (int)(h & 0xFFF), blk = (int)((h >> 12) & 0xFFF);
+        if (row < 16 && blk * 36 < 1024) { idxOut[k] = row * 1024 + blk * 36; n++; } }
+    return n;
+}
 static void FpTurnSkeletons(float* tex, int rows, int ti) {
     (void)ti;
     const long now = g_camSeq; const int lim = rows * 1024;
@@ -610,7 +630,13 @@ static void FpTurnSkeletons(float* tex, int rows, int ti) {
         float dp = psi - g_trkPsi; while (dp > 3.14159265f) dp -= 6.2831853f; while (dp < -3.14159265f) dp += 6.2831853f; step += 60.0f * fabsf(dp); }
     memcpy(g_trkRoot, g_fpRoot, 12); g_trkPsi = psi; g_trkInit = true; g_turnPath += step;
     const float px = tex[3], py = tex[7], pz = tex[11];
-    static bool zPrev; static long zStart; { const bool z = dxr::GameViewZoomed(); if (z && !zPrev) zStart = now; zPrev = z; }   // build 152: when the aim began
+    // build 155: while aiming, where the player's weapons are in the bone texture (read from the game each frame)
+    const bool zNow = dxr::GameViewZoomed(); int wIdx[5] = { -1, -1, -1, -1, -1 }; bool wsOk = false;
+    if (zNow) { const int r = FpWeaponSlots(wIdx); wsOk = r >= 0;
+        if (!g_fpZPrev) Log("fp: aim began - weapons in the bone texture: primary %d,%d second %d,%d bow %d,%d quiver %d,%d arrow %d,%d (%d)",
+            wIdx[0] % 1024, wIdx[0] / 1024, wIdx[1] % 1024, wIdx[1] / 1024, wIdx[2] % 1024, wIdx[2] / 1024, wIdx[3] % 1024, wIdx[3] / 1024, wIdx[4] % 1024, wIdx[4] / 1024, r);
+    }
+    g_fpZPrev = zNow;
     // build 141: hair, beards and helmets are models of their own, skinned at character scale (200+), so the "small skeleton" rule
     // never looked at them: they were neither cut nor turned. Such a skeleton is a candidate when its first bone lies near the head.
     float hJ[3] = { px, py + 160.0f, pz }; { float U0[3], F0[3]; FpHeadFrame(tex + 15 * 12, hJ, U0, F0); }
@@ -683,29 +709,13 @@ static void FpTurnSkeletons(float* tex, int rows, int ti) {
             t->owned = true; t->bad = 0; } }
         else { t->bad += step < 12.0f ? step : 12.0f; t->refOk = false; t->path = 0;   // relation broken: start again from this frame
             if (t->owned && t->bad > 150.0f) { t->owned = false; Log("fp: equipment at bone texture %d,%d no longer follows the player", idx % 1024, idx / 1024); } }
-        // build 152: while aiming, a piece is shown only once one of its bones has moved 25 cm or more against the torso (player bone
-        // 2) since the aim began - the bow raised from the back into the hand, the arrow drawn. The quiver and weapons on the back or
-        // the belt stay where they are and stay hidden. (151 judged by the piece's first bone only: the bow's is the holder on the back.)
+        // build 155: while aiming, of the player's equipment only the bow (+0x3568) and the arrow (+0x3570) are drawn, found through
+        // the game's own weapon instances (FpWeaponSlots). 152-154 guessed from bone movement; the quiver and sheathed weapons swing.
         if (t->idx && t->owned) {
-            // build 153: measured against the piece's own first bone (its holder), not the torso: in 152 the torso frame jumped by
-            // ~30 when the aim began and every piece passed. A bow's bones leave its holder; a quiver's or a sheathed weapon's do not.
-            const float* T = tex + idx * 4; float ax[3][3]; bool okT = true;
-            for (int c2 = 0; c2 < 3 && okT; c2++) { const float l = sqrtf(T[c2] * T[c2] + T[4 + c2] * T[4 + c2] + T[8 + c2] * T[8 + c2]); if (!(l > 1e-3f)) okT = false; else for (int r = 0; r < 3; r++) ax[c2][r] = T[r * 4 + c2] / l; }
-            if (dxr::GameViewZoomed() && okT) {
-                const int rowEnd = (idx / 1024 + 1) * 1024; int nbA = 1;
-                while (nbA < 24 && idx + (nbA + 1) * 3 <= rowEnd && idx + (nbA + 1) * 3 <= lim && (uint16_t)((uint16_t)now - g_slotSeen[idx + nbA * 3]) >= 4) nbA++;
-                float P[24][3];
-                for (int k = 0; k < nbA; k++) { const float* Sk = tex + (idx + k * 3) * 4; const float d3[3] = { Sk[3] - T[3], Sk[7] - T[7], Sk[11] - T[11] };
-                    for (int c2 = 0; c2 < 3; c2++) P[k][c2] = d3[0] * ax[c2][0] + d3[1] * ax[c2][1] + d3[2] * ax[c2][2]; }
-                if (!t->aimOn) { t->aimOn = true; t->aimLate = now - zStart > 2; t->aimNb = nbA; t->aimMoved = 0; memcpy(t->aimP0, P, sizeof(float) * 3 * nbA); }
-                else for (int k = 0; k < nbA && k < t->aimNb; k++) { const float a = P[k][0] - t->aimP0[k][0], b = P[k][1] - t->aimP0[k][1], c3 = P[k][2] - t->aimP0[k][2];
-                    const float m = sqrtf(a * a + b * b + c3 * c3); if (m > t->aimMoved && m < 1000.0f) t->aimMoved = m; }
-                // build 154: 153's log - the bow's bones moved 57-62 from its holder in the first frame, the arrow 45, while the quiver (25-29)
-                // and the sheathed weapons (23) swing on their straps. Shown from 40.
-                const bool hide = !t->aimLate && t->aimMoved < 40.0f;   // a piece that appeared during the aim (the arrow) is shown
-                if (hide != t->aimHide) Log("fp: while aiming, equipment at bone texture %d,%d (%d bones) is %s (a bone moved %.0f against its first)", idx % 1024, idx / 1024, t->aimNb, hide ? "hidden" : "shown", t->aimMoved);
-                t->aimHide = hide;
-            } else { if (t->aimOn && t->aimHide) Log("fp: aim ended, equipment at bone texture %d,%d stayed hidden (moved %.0f)", idx % 1024, idx / 1024, t->aimMoved); t->aimOn = false; t->aimHide = false; }
+            if (zNow && wsOk) { const bool keep = idx == wIdx[2] || idx == wIdx[4];
+                if (keep == t->aimHide || !t->aimOn) Log("fp: while aiming, equipment at bone texture %d,%d is %s", idx % 1024, idx / 1024, keep ? "shown (the bow or the arrow)" : "hidden");
+                t->aimOn = true; t->aimHide = !keep; }
+            else { t->aimOn = false; t->aimHide = false; }
         }
         if (t->idx && t->owned && nEq < 16) eq[nEq++] = { idx, now, t->head, t->aimHide };
     }
