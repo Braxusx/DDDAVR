@@ -1,9 +1,9 @@
 # Dragon's Dogma: Dark Arisen VR 0.8.6
 
-First-person fixes and an in-game VR menu. Steam and GOG. Mod build 156.
+First-person fixes and an in-game VR menu. Steam and GOG. Mod build 157.
 
 ## Fixed
-- **Head, face and hair in view in first person** while walking or running, with any character (male, female, long hair). The area round the head that is not drawn was built on the head bone's wrong axes, so it lay on its side and one half of the head was never hidden. It now stands upright and reaches further below the head.
+- **Head, face and hair in view in first person** while walking or running, with any character (male, female, long hair). The area round the head that is not drawn was built on the head bone's wrong axes, so it lay on its side and one half of the head was never hidden. It now stands upright and reaches further below the head. Which of the head bone's axes points up differs between characters (the default male and custom characters differ); the mod now picks it for each character.
 - **First-person eye 9 cm to the right.** The eye now sits in the middle of the head.
 
 ## New
