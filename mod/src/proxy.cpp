@@ -832,6 +832,7 @@ static bool FpBindPlayerTex(IDirect3DDevice9* d, int samp, const Snap* S) {
 static void FpUnbindPlayerTex(IDirect3DDevice9* d) { d->SetTexture(g_fpPrevSamp, g_fpPrevTex); if (g_fpPrevTex) { g_fpPrevTex->Release(); g_fpPrevTex = nullptr; } }
 // returns bits: 1 = clip plane on, 2 = second pass wanted, 4 = own bone texture bound
 static float g_fpNearPl[4]; static bool g_fpNearOk;   // build 140
+static volatile int g_fpHairTest;   // build 142: 0 off, 1 the player's own skeleton not drawn in the eyes, 2 character-scale skeletons near the head not drawn
 static int FpClipPre(IDirect3DDevice9* d) {
     const FpVsInfo* v = FpVs(g_curVS);
     if (!v || v->samp < 0 || v->skinReg < 0 || v->skinReg >= 64) return 0;
@@ -862,6 +863,18 @@ static int FpClipPre(IDirect3DDevice9* d) {
         }
         if (idx == 0) { if (skinned) InterlockedIncrement(&g_dgDeclYes); else InterlockedIncrement(&g_dgDeclNo); }
         if (!skinned && g_declCheck) return 0;
+    }
+    if (g_fpHairTest && !v->shadow) {   // build 142 test (Ctrl+F11): which draws carry the hair
+        static const float none[4] = { 0, 0, 0, -1 };
+        bool hide = false;
+        if (g_fpHairTest == 1) hide = idx == 0;
+        else if (idx != 0) { const float* B = (const float*)S->tex + idx * 4; const float sc = sqrtf(B[0] * B[0] + B[4] * B[4] + B[8] * B[8]);
+            float J0[3], U0[3], F0[3];
+            if (sc >= 200.0f && sc < 2000.0f && FpHeadFrame(((const float (*)[12])S->tex)[15], J0, U0, F0)) {
+                const float hx = B[3] - J0[0], hy = B[7] - J0[1], hz = B[11] - J0[2]; const float dd = sqrtf(hx * hx + hy * hy + hz * hz);
+                if (dd < 150.0f) { hide = true; static int seen[16], ns; bool k = false; for (int i = 0; i < ns; i++) k |= seen[i] == idx;
+                    if (!k && ns < 16) { seen[ns++] = idx; Log("fp: hair test - skeleton at bone texture %d,%d hidden (scale %.0f, first bone %.0f from the head joint: %.0f %.0f %.0f)", idx % 1024, idx / 1024, sc, dd, hx, hy, hz); } } } }
+        if (hide) { d->SetClipPlane(0, none); FpSetRS(d, D3DRS_CLIPPLANEENABLE, D3DCLIPPLANE0); return 1; }
     }
     const bool player = idx == 0; bool mine = player, onHead = false; for (int i = 0; i < S->nEq && !mine; i++) if (S->eq[i] == idx) { mine = true; onHead = S->eqHead[i]; }
     if (!mine) return 0;
@@ -1974,6 +1987,10 @@ static void FullRectTick() {
     static bool prev; bool k = g_devKeys && ctrl && (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
     static bool prev10; bool k10 = g_devKeys && ctrl && (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
     static bool prev9; bool k9 = g_devKeys && !ctrl && (GetAsyncKeyState(VK_F9) & 0x8000) != 0;   // build 031: UI hide test (tiny dot)
+    {   static bool prevH; const bool kh = ctrl && (GetAsyncKeyState(VK_F11) & 0x8000) != 0;   // build 142 test, not behind DevKeys
+        if (kh && !prevH) { static const wchar_t* nm[] = { L"Hair test off", L"Hair test 1: own body not drawn", L"Hair test 2: models near the head not drawn" };
+            g_fpHairTest = (g_fpHairTest + 1) % 3; dxr::ShowMessage(nm[g_fpHairTest], 3.0); Log("fp: hair test (Ctrl+F11) %d", (int)g_fpHairTest); }
+        prevH = kh; }
     if (k9 && !prev9) { static const char* nm[] = { "off", "hide depth-tested UI (world markers)", "hide world-anchored UI (c4.z)" }; g_uiHideMode = (g_uiHideMode + 1) % 3; Log("ui hide test (F9): %d = %s", g_uiHideMode, nm[g_uiHideMode]); }
     prev9 = k9;
     static bool prevF10; bool kf10 = !ctrl && (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
