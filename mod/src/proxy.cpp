@@ -723,11 +723,12 @@ static void FpTurnSkeletons(float* tex, int rows, int ti) {
     sp.ready = true; g_snapNew = &sp;
 }
 static const float kFpEyeUp = 9.0f, kFpEyeFwd = 8.0f;   // eyes from the head joint, game units
-// build 144: the eye point in the head, with the menu's adjustment (right = U x F, the head's own right)
+// build 144: the eye point in the head, with the menu's adjustment. Build 145: in testing the head bone's second axis (U) moved the eye
+// sideways and U x F moved it up and down, so the menu's side goes along U and its height along U x F.
 static void FpEyePoint(const float* J, const float* U, const float* F, float* e) {
     float a[3]; dxr::FpEyeAdjust(a);
     const float R[3] = { U[1] * F[2] - U[2] * F[1], U[2] * F[0] - U[0] * F[2], U[0] * F[1] - U[1] * F[0] };
-    for (int i = 0; i < 3; i++) e[i] = J[i] + U[i] * (kFpEyeUp + a[1]) + F[i] * (kFpEyeFwd + a[2]) + R[i] * a[0];
+    for (int i = 0; i < 3; i++) e[i] = J[i] + U[i] * (kFpEyeUp + a[0]) + F[i] * (kFpEyeFwd + a[2]) + R[i] * a[1];
 }
 static bool FpHeadFrame(const float* S, float* J, float* U, float* F) {   // S = 3 rows of 4: world = A q + T
     const float cy = sqrtf(S[1] * S[1] + S[5] * S[5] + S[9] * S[9]), cz = sqrtf(S[2] * S[2] + S[6] * S[6] + S[10] * S[10]);
@@ -844,7 +845,7 @@ static float g_fpNearPl[4]; static bool g_fpNearOk;   // build 140
 // from a second copy of its bones in which the head's bones are folded into one point, so head, face and hair vanish there while
 // the shadow passes keep the whole body. Ctrl+F11 picks which bones are folded (test): 1 head (15), 2 neck and head (14, 15),
 // build 144: 1 head, 2 every bone in the head (any number), 3 head and every bone after the body's 48, 4 both, 0 none.
-static volatile int g_fpHairTest = 1;
+static volatile int g_fpHairTest = 0;
 static bool FpBindEyeTex(IDirect3DDevice9* d, int samp, const Snap* S, int mode) {
     if (!g_fpEyeX) { static bool failed; if (failed) return false;
         if (FAILED(d->CreateTexture(1024, 64, 1, D3DUSAGE_DYNAMIC, D3DFMT_A32B32G32R32F, D3DPOOL_DEFAULT, &g_fpEyeX, nullptr)) || !g_fpEyeX) { failed = true; g_fpEyeX = nullptr; Log("fp: could not create the eyes' bone texture"); return false; } }
@@ -886,7 +887,62 @@ static bool FpBindEyeTex(IDirect3DDevice9* d, int samp, const Snap* S, int mode)
     d->SetTexture(D3DVERTEXTEXTURESAMPLER0 + samp, g_fpEyeX);
     return true;
 }
-static UINT g_dipNV, g_dipPC;
+static UINT g_dipNV, g_dipPC, g_dipMin, g_dipStart; static INT g_dipBase;
+// build 145: the player's meshes as drawn in the eyes, each with the bones its vertices use (read once from its buffers), and a
+// Ctrl+F11 test that hides one mesh at a time in the eyes so the hair and face meshes can be named.
+struct FpMesh { UINT nv, pc; };
+static FpMesh g_fpMesh[64]; static int g_fpMeshN; static volatile int g_fpHideMesh;
+static void FpMeshBones(IDirect3DDevice9* d, int k) {
+    char out[700]; int n = 0; out[0] = 0;
+    IDirect3DVertexDeclaration9* vd = nullptr; if (FAILED(d->GetVertexDeclaration(&vd)) || !vd) { Log("fp: mesh %d: no vertex declaration", k); return; }
+    D3DVERTEXELEMENT9 el[MAXD3DDECLLENGTH + 1]; UINT ne = 0; vd->GetDeclaration(el, &ne); vd->Release();
+    int bi = -1, bw = -1; for (UINT i = 0; i < ne; i++) { if (el[i].Stream == 0xFF) break; if (el[i].Usage == D3DDECLUSAGE_BLENDINDICES && bi < 0) bi = (int)i; if (el[i].Usage == D3DDECLUSAGE_BLENDWEIGHT && bw < 0) bw = (int)i; }
+    if (bi < 0) { Log("fp: mesh %d: no bone indices in its vertices", k); return; }
+    IDirect3DVertexBuffer9* vb = nullptr; UINT off = 0, stride = 0;
+    if (FAILED(d->GetStreamSource(el[bi].Stream, &vb, &off, &stride)) || !vb || !stride) { if (vb) vb->Release(); Log("fp: mesh %d: no vertex buffer", k); return; }
+    IDirect3DIndexBuffer9* ib = nullptr; d->GetIndices(&ib);
+    D3DVERTEXBUFFER_DESC vdsc; vb->GetDesc(&vdsc); D3DINDEXBUFFER_DESC idsc = {}; if (ib) ib->GetDesc(&idsc);
+    const UINT isz = idsc.Format == D3DFMT_INDEX32 ? 4 : 2;
+    void* vp = nullptr; void* ip = nullptr;
+    HRESULT hv = vb->Lock(0, 0, &vp, D3DLOCK_READONLY), hi = ib ? ib->Lock(g_dipStart * isz, g_fpMesh[k].pc * 3 * isz, &ip, D3DLOCK_READONLY) : E_FAIL;
+    if (SUCCEEDED(hv) && vp && SUCCEEDED(hi) && ip) {
+        int dom[256] = {}, any[256] = {}; int bad = 0;
+        const UINT ni = g_fpMesh[k].pc * 3;
+        for (UINT t = 0; t < ni; t += 3) {   // one vertex per triangle is enough for a histogram
+            const UINT vi = (UINT)(g_dipBase + (int)(isz == 4 ? ((const uint32_t*)ip)[t] : ((const uint16_t*)ip)[t]));
+            if ((size_t)off + (size_t)(vi + 1) * stride > vdsc.Size) { bad++; continue; }
+            const uint8_t* v = (const uint8_t*)vp + off + (size_t)vi * stride;
+            int ix[4] = {}; float w[4] = { 1, 0, 0, 0 }; const uint8_t* pi = v + el[bi].Offset;
+            switch (el[bi].Type) {
+                case D3DDECLTYPE_UBYTE4: case D3DDECLTYPE_UBYTE4N: for (int j = 0; j < 4; j++) ix[j] = pi[j]; break;
+                case D3DDECLTYPE_D3DCOLOR: ix[0] = pi[2]; ix[1] = pi[1]; ix[2] = pi[0]; ix[3] = pi[3]; break;
+                case D3DDECLTYPE_SHORT2: case D3DDECLTYPE_SHORT2N: for (int j = 0; j < 2; j++) ix[j] = ((const int16_t*)pi)[j]; break;
+                case D3DDECLTYPE_SHORT4: case D3DDECLTYPE_SHORT4N: for (int j = 0; j < 4; j++) ix[j] = ((const int16_t*)pi)[j]; break;
+                case D3DDECLTYPE_FLOAT1: case D3DDECLTYPE_FLOAT2: case D3DDECLTYPE_FLOAT3: case D3DDECLTYPE_FLOAT4: for (int j = 0; j <= (int)(el[bi].Type - D3DDECLTYPE_FLOAT1); j++) ix[j] = (int)((const float*)pi)[j]; break;
+                default: break; }
+            if (bw >= 0) { const uint8_t* pw = v + el[bw].Offset;
+                switch (el[bw].Type) {
+                    case D3DDECLTYPE_UBYTE4N: for (int j = 0; j < 4; j++) w[j] = pw[j] / 255.0f; break;
+                    case D3DDECLTYPE_D3DCOLOR: w[0] = pw[2] / 255.0f; w[1] = pw[1] / 255.0f; w[2] = pw[0] / 255.0f; w[3] = pw[3] / 255.0f; break;
+                    case D3DDECLTYPE_SHORT2N: for (int j = 0; j < 2; j++) w[j] = ((const int16_t*)pw)[j] / 32767.0f; w[2] = w[3] = 0; break;
+                    case D3DDECLTYPE_SHORT4N: for (int j = 0; j < 4; j++) w[j] = ((const int16_t*)pw)[j] / 32767.0f; break;
+                    case D3DDECLTYPE_USHORT2N: for (int j = 0; j < 2; j++) w[j] = ((const uint16_t*)pw)[j] / 65535.0f; w[2] = w[3] = 0; break;
+                    case D3DDECLTYPE_USHORT4N: for (int j = 0; j < 4; j++) w[j] = ((const uint16_t*)pw)[j] / 65535.0f; break;
+                    case D3DDECLTYPE_FLOAT1: case D3DDECLTYPE_FLOAT2: case D3DDECLTYPE_FLOAT3: case D3DDECLTYPE_FLOAT4: { int m = (int)(el[bw].Type - D3DDECLTYPE_FLOAT1); float s2 = 0; for (int j = 0; j < 4; j++) w[j] = 0; for (int j = 0; j <= m; j++) { w[j] = ((const float*)pw)[j]; s2 += w[j]; } if (m < 3) w[m + 1] = 1 - s2; } break;
+                    default: break; } }
+            int best = 0; for (int j = 1; j < 4; j++) if (w[j] > w[best]) best = j;
+            if (ix[best] >= 0 && ix[best] < 256) dom[ix[best]]++;
+            for (int j = 0; j < 4; j++) if (w[j] > 0.1f && ix[j] >= 0 && ix[j] < 256) any[ix[j]]++;
+        }
+        n += snprintf(out + n, sizeof(out) - n, "main bones");
+        for (int b = 0; b < 256 && n < 400; b++) if (dom[b]) n += snprintf(out + n, sizeof(out) - n, " %d(%d)", b, dom[b]);
+        n += snprintf(out + n, sizeof(out) - n, "; all bones");
+        for (int b = 0; b < 256 && n < 680; b++) if (any[b]) n += snprintf(out + n, sizeof(out) - n, " %d", b);
+        Log("fp: mesh %d (%u vertices, %u triangles; index type %d, weight type %d, stride %u, pool %d, out of range %d): %s", k + 1, g_fpMesh[k].nv, g_fpMesh[k].pc, (int)el[bi].Type, bw >= 0 ? (int)el[bw].Type : -1, stride, (int)vdsc.Pool, bad, out);
+    } else Log("fp: mesh %d (%u vertices, %u triangles): buffers could not be read (vertex 0x%08lx pool %d, index 0x%08lx pool %d)", k + 1, g_fpMesh[k].nv, g_fpMesh[k].pc, (unsigned long)hv, (int)vdsc.Pool, (unsigned long)hi, (int)idsc.Pool);
+    if (SUCCEEDED(hv) && vp) vb->Unlock(); if (SUCCEEDED(hi) && ip) ib->Unlock();
+    vb->Release(); if (ib) ib->Release();
+}
 static int FpClipPre(IDirect3DDevice9* d) {
     const FpVsInfo* v = FpVs(g_curVS);
     if (!v || v->samp < 0 || v->skinReg < 0 || v->skinReg >= 64) return 0;
@@ -922,11 +978,13 @@ static int FpClipPre(IDirect3DDevice9* d) {
     if (!mine) return 0;
     int rc = FpBindPlayerTex(d, v->samp, S) ? 4 : 0;
     if (v->shadow) return rc;
-    if (player) {   // build 144: what the player is drawn with in the eyes (once per kind of draw)
-        struct PD { void* vs; UINT nv, pc; }; static PD pd[48]; static int pdn;
-        bool seen = false; for (int i = 0; i < pdn; i++) if (pd[i].vs == (void*)g_curVS && pd[i].nv == g_dipNV && pd[i].pc == g_dipPC) { seen = true; break; }
-        if (!seen && pdn < 48) { pd[pdn++] = { (void*)g_curVS, g_dipNV, g_dipPC };
-            Log("fp: player draw %d in the eyes: shader %p, %u vertices, %u triangles, skin constant %.3f %.3f %.3f %.3f", pdn, (void*)g_curVS, g_dipNV, g_dipPC, sk[0], sk[1], sk[2], sk[3]); }
+    if (player) {   // build 145: the player's meshes in the eyes; Ctrl+F11 hides one of them
+        int k = -1; for (int i2 = 0; i2 < g_fpMeshN; i2++) if (g_fpMesh[i2].nv == g_dipNV && g_fpMesh[i2].pc == g_dipPC) { k = i2; break; }
+        if (k < 0 && g_fpMeshN < 64 && g_dipPC) { k = g_fpMeshN++; g_fpMesh[k] = { g_dipNV, g_dipPC }; FpMeshBones(d, k); }
+        if (k >= 0 && g_fpHideMesh == k + 1) {
+            static const float none[4] = { 0, 0, 0, -1 };
+            d->SetClipPlane(0, none); FpSetRS(d, D3DRS_CLIPPLANEENABLE, D3DCLIPPLANE0); return rc | 1;
+        }
     }
     if (player && (rc & 4) && g_fpHairTest) { if (FpBindEyeTex(d, v->samp, S, g_fpHairTest)) InterlockedIncrement(&g_fpFolded); }
     if (onHead) {   // build 141: hair, beard, helmet - not drawn in the eyes at all (the shadow keeps them)
@@ -1883,7 +1941,7 @@ template <class F> static void ReticleDraws(IDirect3DDevice9* d, const Tweak& tw
     float pc[2][4] = { { 0, 0, 0, a * 2.5f }, { 1, 1, 1, 0 } }; oPSC(d, 4, pc[0], 2);
 }
 static HRESULT STDMETHODCALLTYPE hkDP(IDirect3DDevice9* d, D3DPRIMITIVETYPE t, UINT a, UINT b) { R1NoteIfEye(); HPScope _hp(HP_DP); g_fDraws++; if (g_diagOn || CAPON) RefreshTexState(d); if (g_diagOn) DiagDraw(); if (g_inBandRT) return D3D_OK; if (g_movieHold > 0 && (RefreshStream(d), MovieBar(t, a, b))) return D3D_OK; OVERLAY_SKIP(); bool ui = UiPreDraw(d); UI_SKIP(); if (ui && (RefreshStream(d), ParkedIcon(t, a, b))) { UiPost(d, ui); return D3D_OK; } if (CAPON) { g_da = { 1, t, a, 0, b, nullptr, 0, 0, b, d }; CapDraw(RA, b); PostRec(RA, b); } Tweak tw; if (UiTweakPre(d, tw) == TW_RETICLE) ReticleDraws(d, tw, [&] { oDP(d, t, a, b); }); HRESULT hr = oDP(d, t, a, b); if (tw.kind) UiTweakPost(d, tw); UiPost(d, ui); return hr; }
-static HRESULT STDMETHODCALLTYPE hkDIP(IDirect3DDevice9* d, D3DPRIMITIVETYPE t, INT a, UINT b, UINT c, UINT e, UINT f) { R1NoteIfEye(); const int fpClip = (g_fpHideOn && !g_fpNoCuts) ? (g_dipNV = c, g_dipPC = f, FpClipPre(d)) : 0; for (int k = 0; k < g_intzN; k++) if (g_curDS == g_intz[k].surf) { g_intz[k].draws++; break; } HPScope _hp(HP_DIP); g_fDraws++; if (g_diagOn || CAPON) RefreshTexState(d); if (g_diagOn) DiagDraw(); if (g_inBandRT) return D3D_OK; OVERLAY_SKIP(); if (PrimPre(d, t, a, b, c, e, f)) return D3D_OK; bool ui = UiPreDraw(d); UI_SKIP(); if (CAPON) { g_da = { 2, t, (UINT)a, b, c, nullptr, 0, e, f, d }; CapDraw(RA, f); PostRec(RA, f); } static unsigned dipN; bool timed = g_prof && (++dipN & 15) == 0; double t0 = timed ? NowMs() : 0; Tweak tw; if (UiTweakPre(d, tw) == TW_RETICLE) ReticleDraws(d, tw, [&] { oDIP(d, t, a, b, c, e, f); }); HRESULT hr = oDIP(d, t, a, b, c, e, f); if (fpClip & 2) { for (int ps = 0; ps < 3; ps++) { FpClipMore(d, ps); oDIP(d, t, a, b, c, e, f); } } if (fpClip & 1) oSetRS(d, D3DRS_CLIPPLANEENABLE, 0); if (fpClip & 4) FpUnbindPlayerTex(d); if (tw.kind) UiTweakPost(d, tw); if (timed) g_s.drawMs += (NowMs() - t0) * 16.0; UiPost(d, ui); PrimPost(d); return hr; }
+static HRESULT STDMETHODCALLTYPE hkDIP(IDirect3DDevice9* d, D3DPRIMITIVETYPE t, INT a, UINT b, UINT c, UINT e, UINT f) { R1NoteIfEye(); const int fpClip = (g_fpHideOn && !g_fpNoCuts) ? (g_dipNV = c, g_dipPC = f, g_dipMin = b, g_dipStart = e, g_dipBase = a, FpClipPre(d)) : 0; for (int k = 0; k < g_intzN; k++) if (g_curDS == g_intz[k].surf) { g_intz[k].draws++; break; } HPScope _hp(HP_DIP); g_fDraws++; if (g_diagOn || CAPON) RefreshTexState(d); if (g_diagOn) DiagDraw(); if (g_inBandRT) return D3D_OK; OVERLAY_SKIP(); if (PrimPre(d, t, a, b, c, e, f)) return D3D_OK; bool ui = UiPreDraw(d); UI_SKIP(); if (CAPON) { g_da = { 2, t, (UINT)a, b, c, nullptr, 0, e, f, d }; CapDraw(RA, f); PostRec(RA, f); } static unsigned dipN; bool timed = g_prof && (++dipN & 15) == 0; double t0 = timed ? NowMs() : 0; Tweak tw; if (UiTweakPre(d, tw) == TW_RETICLE) ReticleDraws(d, tw, [&] { oDIP(d, t, a, b, c, e, f); }); HRESULT hr = oDIP(d, t, a, b, c, e, f); if (fpClip & 2) { for (int ps = 0; ps < 3; ps++) { FpClipMore(d, ps); oDIP(d, t, a, b, c, e, f); } } if (fpClip & 1) oSetRS(d, D3DRS_CLIPPLANEENABLE, 0); if (fpClip & 4) FpUnbindPlayerTex(d); if (tw.kind) UiTweakPost(d, tw); if (timed) g_s.drawMs += (NowMs() - t0) * 16.0; UiPost(d, ui); PrimPost(d); return hr; }
 static HRESULT STDMETHODCALLTYPE hkDPUP(IDirect3DDevice9* d, D3DPRIMITIVETYPE t, UINT a, const void* p, UINT s) { R1NoteIfEye(); g_fDraws++; if (g_diagOn || CAPON) RefreshTexState(d); if (g_diagOn) DiagDraw(); g_s.drawsUP++; OVERLAY_SKIP(); bool ui = UiPreDraw(d); UI_SKIP(); if (CAPON) { g_da = { 3, t, 0, 0, a, p, s, 0, a, d }; CapDraw(RA, a); PostRec(RA, a); } HRESULT hr = oDPUP(d, t, a, p, s); UiPost(d, ui); return hr; }
 static HRESULT STDMETHODCALLTYPE hkDIPUP(IDirect3DDevice9* d, D3DPRIMITIVETYPE t, UINT a, UINT b, UINT c, const void* i, D3DFORMAT f, const void* v, UINT s) { R1NoteIfEye();
     g_fDraws++; if (g_diagOn || CAPON) RefreshTexState(d); if (g_diagOn) DiagDraw(); g_s.drawsUP++; OVERLAY_SKIP(); bool ui = UiPreDraw(d); UI_SKIP(); if (CAPON) { g_da = { 4, t, a, b, c, v, s, 0, c, d }; CapDraw(RA, c); PostRec(RA, c); } HRESULT hr = oDIPUP(d, t, a, b, c, i, f, v, s); UiPost(d, ui); return hr;
@@ -2037,8 +2095,9 @@ static void FullRectTick() {
     static bool prev10; bool k10 = g_devKeys && ctrl && (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
     static bool prev9; bool k9 = g_devKeys && !ctrl && (GetAsyncKeyState(VK_F9) & 0x8000) != 0;   // build 031: UI hide test (tiny dot)
     {   static bool prevH; const bool kh = ctrl && (GetAsyncKeyState(VK_F11) & 0x8000) != 0;   // build 142 test, not behind DevKeys
-        if (kh && !prevH) { static const wchar_t* nm[] = { L"Head fold off", L"Head fold 1: head bone", L"Head fold 2: every bone in the head", L"Head fold 3: head and bones after 48", L"Head fold 4: modes 2 and 3 together" };
-            g_fpHairTest = (g_fpHairTest + 1) % 5; dxr::ShowMessage(nm[g_fpHairTest], 3.0); Log("fp: head fold test (Ctrl+F11) %d", (int)g_fpHairTest); }
+        if (kh && !prevH) { const int nM = g_fpMeshN; int h = g_fpHideMesh + 1; if (h > nM) h = 0; g_fpHideMesh = h;
+            wchar_t m[64]; if (h) swprintf(m, 64, L"Mesh %d of %d hidden (%u triangles)", h, nM, g_fpMesh[h - 1].pc); else wcscpy(m, L"Mesh test off");
+            dxr::ShowMessage(m, 3.0); Log("fp: mesh test (Ctrl+F11): %d of %d hidden", h, nM); }
         prevH = kh; }
     if (k9 && !prev9) { static const char* nm[] = { "off", "hide depth-tested UI (world markers)", "hide world-anchored UI (c4.z)" }; g_uiHideMode = (g_uiHideMode + 1) % 3; Log("ui hide test (F9): %d = %s", g_uiHideMode, nm[g_uiHideMode]); }
     prev9 = k9;

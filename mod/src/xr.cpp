@@ -352,9 +352,9 @@ static WORD PadMask(const wchar_t* t) {   // "RB+B" -> XInput button bits; unkno
     return m;
 }
 // build 144: the first-person eye can be moved within the head (Insert menu): right, up, forward in cm, saved as FpEyeRight / FpEyeUp /
-// FpEyeForward in [VR]. 0 0 0 is the eye point the mod always used (9 cm above and 8 cm in front of the head joint).
+// FpEyeForward in [VR] (build 145: FpEyeSide / FpEyeHeight - 144 had the two swapped, its saved values are not reused). 0 0 0 is the eye point the mod always used (9 cm above and 8 cm in front of the head joint).
 static float g_fpAdj[3]; static bool g_fpAdjRead;
-static void FpAdjRead() { if (g_fpAdjRead || !g_iniPath[0]) return; g_fpAdjRead = true; static const wchar_t* k[3] = { L"FpEyeRight", L"FpEyeUp", L"FpEyeForward" };
+static void FpAdjRead() { if (g_fpAdjRead || !g_iniPath[0]) return; g_fpAdjRead = true; static const wchar_t* k[3] = { L"FpEyeSide", L"FpEyeHeight", L"FpEyeForward" };
     for (int i = 0; i < 3; i++) { wchar_t u[32]; GetPrivateProfileStringW(L"VR", k[i], L"0", u, 32, g_iniPath); float v = (float)_wtof(u); if (v < -20) v = -20; if (v > 20) v = 20; g_fpAdj[i] = v; }
     Log("xr: first-person eye adjust right %.1f, up %.1f, forward %.1f cm", g_fpAdj[0], g_fpAdj[1], g_fpAdj[2]); }
 void FpEyeAdjust(float* o) { FpAdjRead(); memcpy(o, g_fpAdj, 12); }
@@ -1041,7 +1041,7 @@ static void OnPresentLocked(IDirect3DDevice9* dev) {
                 if (open) { size0 = 100.0f / g_scale; memcpy(adj0, g_fpAdj, 12); show(); Log("xr: menu opened (scale %.2f, eye %.1f %.1f %.1f)", size0, g_fpAdj[0], g_fpAdj[1], g_fpAdj[2]); }
                 else { HideMenu(); const float sz = 100.0f / g_scale; bool saved = false;
                     if (fabsf(sz - size0) > 0.001f && g_iniPath[0]) { wchar_t v[32]; swprintf(v, 32, L"%.2f", g_scale); WritePrivateProfileStringW(L"VR", L"WorldScale", v, g_iniPath); saved = true; }
-                    static const wchar_t* k[3] = { L"FpEyeRight", L"FpEyeUp", L"FpEyeForward" };
+                    static const wchar_t* k[3] = { L"FpEyeSide", L"FpEyeHeight", L"FpEyeForward" };
                     for (int i = 0; i < 3; i++) if (fabsf(g_fpAdj[i] - adj0[i]) > 0.001f && g_iniPath[0]) { wchar_t v[32]; swprintf(v, 32, L"%.1f", g_fpAdj[i]); WritePrivateProfileStringW(L"VR", k[i], v, g_iniPath); saved = true; }
                     if (saved) ShowMessage(L"Settings saved", 2.0);
                     Log("xr: menu closed (scale %.2f, WorldScale %.2f, eye right %.1f up %.1f forward %.1f cm)", sz, g_scale, g_fpAdj[0], g_fpAdj[1], g_fpAdj[2]); } }
