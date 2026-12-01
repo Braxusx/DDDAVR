@@ -424,12 +424,14 @@ static void ReleaseQueries() {
         g_qDis[i] = g_qFreq[i] = g_qBeg[i] = g_qEnd[i] = nullptr; g_ringValid[i] = 0;
     }
 }
+IDirect3DTexture9* g_fpEyeX; static long g_fpEyeSeqX = -1; static int g_fpEyeModeX = -1;   // build 143: the eyes' copy (head folded)
 IDirect3DTexture9* g_fpA2X; volatile long g_fpA2SeqX = -1;   // build 126: the mod's own bone texture for the player (default pool: released on reset)
 static HRESULT STDMETHODCALLTYPE hkReset(IDirect3DDevice9* d, D3DPRESENT_PARAMETERS* p) {
     LogPP("reset (game)", p);
     ApplyOverrides(p);
     ReleaseQueries();
     if (g_fpA2X) { g_fpA2X->Release(); g_fpA2X = nullptr; g_fpA2SeqX = -1; }
+    if (g_fpEyeX) { g_fpEyeX->Release(); g_fpEyeX = nullptr; g_fpEyeSeqX = -1; }
     HRESULT hr = oReset(d, p);
     Log("reset -> 0x%08lx", (unsigned long)hr);
     return hr;
@@ -788,7 +790,7 @@ static void BtUnlock(IDirect3DTexture9* t) {
 }
 // build 111: first person - the player's own skinned meshes (skeleton slot 0,0 of the bone texture; not the shadow passes) are
 // drawn with a clip plane that removes everything within FpHide of the eye plane: the head goes, the body stays when looking down
-volatile bool g_fpHideOnX; static volatile bool& g_fpHideOn = g_fpHideOnX; static volatile long g_fpClipped, g_fpClippedEq, g_fpClippedHead;
+volatile bool g_fpHideOnX; static volatile bool& g_fpHideOn = g_fpHideOnX; static volatile long g_fpClipped, g_fpClippedEq, g_fpClippedHead, g_fpFolded;
 static HRESULT FpSetRS(IDirect3DDevice9* d, D3DRENDERSTATETYPE st, DWORD v);
 static float g_fpPlB[2][4], g_fpPl[6][4]; static volatile bool g_fpNoCuts;   // F4 (test aid): no head cut, no gear hiding, no own bone texture
 extern IDirect3DTexture9* g_fpA2X; extern volatile long g_fpA2SeqX;
@@ -832,7 +834,37 @@ static bool FpBindPlayerTex(IDirect3DDevice9* d, int samp, const Snap* S) {
 static void FpUnbindPlayerTex(IDirect3DDevice9* d) { d->SetTexture(g_fpPrevSamp, g_fpPrevTex); if (g_fpPrevTex) { g_fpPrevTex->Release(); g_fpPrevTex = nullptr; } }
 // returns bits: 1 = clip plane on, 2 = second pass wanted, 4 = own bone texture bound
 static float g_fpNearPl[4]; static bool g_fpNearOk;   // build 140
-static volatile int g_fpHairTest;   // build 142: 0 off, 1 the player's own skeleton not drawn in the eyes, 2 character-scale skeletons near the head not drawn
+// build 143: the hair is drawn with the player's own skeleton (142 test: hiding slot 0,0 hid it). For the eyes the player is drawn
+// from a second copy of its bones in which the head's bones are folded into one point, so head, face and hair vanish there while
+// the shadow passes keep the whole body. Ctrl+F11 picks which bones are folded (test): 1 head (15), 2 neck and head (14, 15),
+// 3 head and every bone after the 48 of the body (hair chains), 4 every body bone sitting inside the head, 0 none.
+static volatile int g_fpHairTest = 1;
+static bool FpBindEyeTex(IDirect3DDevice9* d, int samp, const Snap* S, int mode) {
+    if (!g_fpEyeX) { static bool failed; if (failed) return false;
+        if (FAILED(d->CreateTexture(1024, 64, 1, D3DUSAGE_DYNAMIC, D3DFMT_A32B32G32R32F, D3DPOOL_DEFAULT, &g_fpEyeX, nullptr)) || !g_fpEyeX) { failed = true; g_fpEyeX = nullptr; Log("fp: could not create the eyes' bone texture"); return false; } }
+    if (g_fpEyeSeqX != S->seq || g_fpEyeModeX != mode) {
+        D3DLOCKED_RECT lr; if (FAILED(FpTexLockRaw(g_fpEyeX, &lr, D3DLOCK_DISCARD)) || !lr.pBits) return false;
+        for (int r = 0; r < S->rows; r++) memcpy((uint8_t*)lr.pBits + (size_t)r * lr.Pitch, S->tex[r], 16384);
+        float* row0 = (float*)lr.pBits;   // slot 0,0 starts at texel 0 of row 0; 3 texels (12 floats) per bone
+        float J[3], U[3], F[3];
+        if (FpHeadFrame(row0 + 15 * 12, J, U, F)) {
+            auto fold = [&](int b) { float* M = row0 + b * 12; for (int r = 0; r < 3; r++) { M[r * 4] = M[r * 4 + 1] = M[r * 4 + 2] = 0; M[r * 4 + 3] = J[r]; } };
+            fold(15);
+            if (mode == 2) fold(14);
+            if (mode == 3) for (int b = 48; b < 96; b++) fold(b);
+            if (mode == 4) {   // every body bone whose origin sits in the head (face, jaw, hair roots): within 45 of the head joint, above its base
+                static int logged; char list[256]; int n = 0; list[0] = 0;
+                for (int b = 0; b < 48; b++) { if (b == 15) continue; const float* M = row0 + b * 12; const float o[3] = { M[3] - J[0], M[7] - J[1], M[11] - J[2] };
+                    if (o[0] * o[0] + o[1] * o[1] + o[2] * o[2] > 45.0f * 45.0f || o[0] * U[0] + o[1] * U[1] + o[2] * U[2] < -6.0f) continue;
+                    fold(b); if (n < 40) n += snprintf(list + n, sizeof(list) - n, " %d", b); }
+                if (logged < 3) { logged++; Log("fp: head fold 4 folded the head and bones%s", list[0] ? list : " (none besides the head)"); }
+            }
+        }
+        FpTexUnlockRaw(g_fpEyeX); g_fpEyeSeqX = S->seq; g_fpEyeModeX = mode;
+    }
+    d->SetTexture(D3DVERTEXTEXTURESAMPLER0 + samp, g_fpEyeX);
+    return true;
+}
 static int FpClipPre(IDirect3DDevice9* d) {
     const FpVsInfo* v = FpVs(g_curVS);
     if (!v || v->samp < 0 || v->skinReg < 0 || v->skinReg >= 64) return 0;
@@ -864,22 +896,11 @@ static int FpClipPre(IDirect3DDevice9* d) {
         if (idx == 0) { if (skinned) InterlockedIncrement(&g_dgDeclYes); else InterlockedIncrement(&g_dgDeclNo); }
         if (!skinned && g_declCheck) return 0;
     }
-    if (g_fpHairTest && !v->shadow) {   // build 142 test (Ctrl+F11): which draws carry the hair
-        static const float none[4] = { 0, 0, 0, -1 };
-        bool hide = false;
-        if (g_fpHairTest == 1) hide = idx == 0;
-        else if (idx != 0) { const float* B = (const float*)S->tex + idx * 4; const float sc = sqrtf(B[0] * B[0] + B[4] * B[4] + B[8] * B[8]);
-            float J0[3], U0[3], F0[3];
-            if (sc >= 200.0f && sc < 2000.0f && FpHeadFrame(((const float (*)[12])S->tex)[15], J0, U0, F0)) {
-                const float hx = B[3] - J0[0], hy = B[7] - J0[1], hz = B[11] - J0[2]; const float dd = sqrtf(hx * hx + hy * hy + hz * hz);
-                if (dd < 150.0f) { hide = true; static int seen[16], ns; bool k = false; for (int i = 0; i < ns; i++) k |= seen[i] == idx;
-                    if (!k && ns < 16) { seen[ns++] = idx; Log("fp: hair test - skeleton at bone texture %d,%d hidden (scale %.0f, first bone %.0f from the head joint: %.0f %.0f %.0f)", idx % 1024, idx / 1024, sc, dd, hx, hy, hz); } } } }
-        if (hide) { d->SetClipPlane(0, none); FpSetRS(d, D3DRS_CLIPPLANEENABLE, D3DCLIPPLANE0); return 1; }
-    }
     const bool player = idx == 0; bool mine = player, onHead = false; for (int i = 0; i < S->nEq && !mine; i++) if (S->eq[i] == idx) { mine = true; onHead = S->eqHead[i]; }
     if (!mine) return 0;
     int rc = FpBindPlayerTex(d, v->samp, S) ? 4 : 0;
     if (v->shadow) return rc;
+    if (player && (rc & 4) && g_fpHairTest) { if (FpBindEyeTex(d, v->samp, S, g_fpHairTest)) InterlockedIncrement(&g_fpFolded); }
     if (onHead) {   // build 141: hair, beard, helmet - not drawn in the eyes at all (the shadow keeps them)
         static const float none[4] = { 0, 0, 0, -1 };   // clip space: w > 0 everywhere in view, so everything is cut
         d->SetClipPlane(0, none); FpSetRS(d, D3DRS_CLIPPLANEENABLE, D3DCLIPPLANE0); InterlockedIncrement(&g_fpClippedHead);
@@ -1988,8 +2009,8 @@ static void FullRectTick() {
     static bool prev10; bool k10 = g_devKeys && ctrl && (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
     static bool prev9; bool k9 = g_devKeys && !ctrl && (GetAsyncKeyState(VK_F9) & 0x8000) != 0;   // build 031: UI hide test (tiny dot)
     {   static bool prevH; const bool kh = ctrl && (GetAsyncKeyState(VK_F11) & 0x8000) != 0;   // build 142 test, not behind DevKeys
-        if (kh && !prevH) { static const wchar_t* nm[] = { L"Hair test off", L"Hair test 1: own body not drawn", L"Hair test 2: models near the head not drawn" };
-            g_fpHairTest = (g_fpHairTest + 1) % 3; dxr::ShowMessage(nm[g_fpHairTest], 3.0); Log("fp: hair test (Ctrl+F11) %d", (int)g_fpHairTest); }
+        if (kh && !prevH) { static const wchar_t* nm[] = { L"Head fold off", L"Head fold 1: head bone", L"Head fold 2: neck and head bones", L"Head fold 3: head bone and hair chains", L"Head fold 4: every bone in the head" };
+            g_fpHairTest = (g_fpHairTest + 1) % 5; dxr::ShowMessage(nm[g_fpHairTest], 3.0); Log("fp: head fold test (Ctrl+F11) %d", (int)g_fpHairTest); }
         prevH = kh; }
     if (k9 && !prev9) { static const char* nm[] = { "off", "hide depth-tested UI (world markers)", "hide world-anchored UI (c4.z)" }; g_uiHideMode = (g_uiHideMode + 1) % 3; Log("ui hide test (F9): %d = %s", g_uiHideMode, nm[g_uiHideMode]); }
     prev9 = k9;
@@ -2127,7 +2148,7 @@ static void FpFindTarget(void* cam, const float* V, const float* P) {
                     InterlockedExchange(&g_dgDeclYes, 0); InterlockedExchange(&g_dgDeclNo, 0);
                     Log("fp: diag - %ld bone-texture unlocks, %ld player/equipment draws from the mod's bone texture; snapshot taken from the bound texture %ld times, guessed %ld times",
                         InterlockedExchange(&g_dgUnlock, 0), InterlockedExchange(&g_dgBound, 0), InterlockedExchange(&g_dgTexHit, 0), InterlockedExchange(&g_dgTexMiss, 0)); g_dgOrderN = 0; } }
-                { static DWORD lastC; if (g_fpHideOn && nowT - lastC > 10000) { lastC = nowT; Log("fp: own-body cut used on %ld draws, carried-equipment cut on %ld, hair / headwear hidden on %ld draws in the last 10 s", InterlockedExchange(&g_fpClipped, 0), InterlockedExchange(&g_fpClippedEq, 0), InterlockedExchange(&g_fpClippedHead, 0)); } }
+                { static DWORD lastC; if (g_fpHideOn && nowT - lastC > 10000) { lastC = nowT; Log("fp: own-body cut used on %ld draws, carried-equipment cut on %ld, hair / headwear hidden on %ld, head folded (mode %d) on %ld draws in the last 10 s", InterlockedExchange(&g_fpClipped, 0), InterlockedExchange(&g_fpClippedEq, 0), InterlockedExchange(&g_fpClippedHead, 0), (int)g_fpHairTest, InterlockedExchange(&g_fpFolded, 0)); } }
                 if ((int)ok != state) { state = ok; Log("fp: %s (camera class %p, distance %.0f)", ok ? "character found under the camera target - first person available" : "no character under the camera target - first person paused", *(void* const*)o, dist); }
             }
             memcpy(g_fpTarget, tv, 12); memcpy(g_fpCam, cp, 12); g_fpHave = true;
