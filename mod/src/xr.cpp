@@ -294,7 +294,6 @@ static Pose g_used[4]; static long g_nUsed; static Pose g_lastEye[2];   // build
 // the render thread's VS constant uploads are scanned for a row/column of either eye's projection.
 static float g_eyeP[2][16]; static volatile bool g_eyePValid[2]; static volatile int g_seenEye = -1; static long g_eyeMiss, g_eyeHit;   // poses the camera setups actually used
 static int g_track = 1, g_headPos = 1, g_lag = 0; static float g_scale = 100.0f; static wchar_t g_iniPath[MAX_PATH];
-void ShowMenu(const wchar_t* line1, const wchar_t* line2); void HideMenu();
 static bool g_frameOpen; static XrFrameState g_fs{ XR_TYPE_FRAME_STATE };
 static Q g_refYaw{ 0, 0, 0, 1 }; static float g_refPos[3]; static bool g_refSet, g_wantRef;
 static long g_camCalls, g_camApplied;
@@ -1451,11 +1450,5 @@ void ShowMessage(const wchar_t* text, double seconds) {   // build 101
     EnterCriticalSection(&g_toastCs); wcsncpy(g_toastText, text, 63); g_toastText[63] = 0; g_toastMenu = false; g_toastSeq++; g_toastUntil = Ms() + seconds * 1000.0; LeaveCriticalSection(&g_toastCs);
 }
 
-// build 132: the in-game menu panel (stays until HideMenu): a see-through panel with a value line and a help line
-void ShowMenu(const wchar_t* line1, const wchar_t* line2) {
-    if (!g_toastCsInit) { InitializeCriticalSection(&g_toastCs); g_toastCsInit = true; }
-    EnterCriticalSection(&g_toastCs); wcsncpy(g_toastText, line1, 63); g_toastText[63] = 0; wcsncpy(g_toastLine2, line2, 79); g_toastLine2[79] = 0; g_toastMenu = true; g_toastSeq++; g_toastUntil = Ms() + 3.6e6; LeaveCriticalSection(&g_toastCs);
-}
-void HideMenu() { if (!g_toastCsInit) return; EnterCriticalSection(&g_toastCs); if (g_toastMenu) g_toastUntil = 0; LeaveCriticalSection(&g_toastCs); }
 
 } // namespace dxr

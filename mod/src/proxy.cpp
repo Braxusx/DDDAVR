@@ -424,14 +424,12 @@ static void ReleaseQueries() {
         g_qDis[i] = g_qFreq[i] = g_qBeg[i] = g_qEnd[i] = nullptr; g_ringValid[i] = 0;
     }
 }
-IDirect3DTexture9* g_fpEyeX; static long g_fpEyeSeqX = -1; static int g_fpEyeModeX = -1;   // build 143: the eyes' copy (head folded)
 IDirect3DTexture9* g_fpA2X; volatile long g_fpA2SeqX = -1;   // build 126: the mod's own bone texture for the player (default pool: released on reset)
 static HRESULT STDMETHODCALLTYPE hkReset(IDirect3DDevice9* d, D3DPRESENT_PARAMETERS* p) {
     LogPP("reset (game)", p);
     ApplyOverrides(p);
     ReleaseQueries();
     if (g_fpA2X) { g_fpA2X->Release(); g_fpA2X = nullptr; g_fpA2SeqX = -1; }
-    if (g_fpEyeX) { g_fpEyeX->Release(); g_fpEyeX = nullptr; g_fpEyeSeqX = -1; }
     HRESULT hr = oReset(d, p);
     Log("reset -> 0x%08lx", (unsigned long)hr);
     return hr;
@@ -573,7 +571,7 @@ static float g_plBone[16][12]; static float g_plBoneRoot[3]; static volatile lon
 // the head bone, and the render thread's measurement of how far the drawn head is from the eye the camera was built with
 static float g_fpQj[3]; static volatile bool g_fpQok; static float g_fpLagD[3]; static volatile long g_fpLagN;
 // build 119: the first 16 rows of the bone texture as last written (every skeleton's bones), for the equipment test
-static float g_boneTex[16][1024][4]; static volatile bool g_boneTexOk; static int g_fpHideBack = -1;
+static float g_boneTex[16][1024][4]; static volatile bool g_boneTexOk;
 // build 124: the game cycles three bone textures (the render thread draws an older one while the game thread fills the next), so
 // the player's bones are kept per texture and the render side uses the copy that belongs to the texture actually bound
 struct TexBones { IDirect3DTexture9* t; float b[16][12]; long seq; }; static TexBones g_tb[4];
@@ -581,7 +579,7 @@ struct TexBones { IDirect3DTexture9* t; float b[16][12]; long seq; }; static Tex
 // bones and those of the equipment models sitting on the player are turned about the vertical axis through the character's
 // position, by the angle between the skeleton's heading and the head's look direction. Nothing in the game's own objects changes.
 static uint16_t g_slotSeen[16 * 1024];   // per first texel of a skeleton: the camera frame it was last drawn with
-struct EqSlot { int idx; long seq; bool head, aimHide; }; static EqSlot g_eqSlot[16]; static float g_plBone0Raw[12]; static int g_fpTurn = -1;
+struct EqSlot { int idx; long seq; bool head, aimHide; }; static EqSlot g_eqSlot[16]; static float g_plBone0Raw[12];
 // what was written, bone by bone, and what the game had there: a bone the game has not rewritten since is put back before
 // anything else (the game does not rewrite every bone every frame; 121 turned those again and again, and turned stale ones for good)
 struct TurnRec { int idx, n; float raw[96][12], wr[96][12]; }; static TurnRec g_turnRecT[4][17]; static TurnRec* g_turnRec = g_turnRecT[0]; static bool g_turnDirtyT[4]; volatile bool g_fpTurnDirty;
@@ -596,7 +594,7 @@ static IDirect3DTexture9* g_btCur; static Snap g_snap[6]; static Snap* volatile 
 // another character can do that. A piece is the player's once that has held over 60 units of the player's own movement; it is
 // re-tested when the relation breaks (drawn, sheathed) and dropped after 150 units of movement without one, or 170 away.
 // (123 went by a steady distance, which simulated or swinging pieces fail - they stayed unturned beside the turned body.)
-struct Trk { int idx; bool owned, refOk, head; float sc; int nb, frames; uint64_t alive[4]; float ref[4][48][12]; float path, bad, refRoot[3], refPsi, refT[48][3]; int away; long seq; bool aimOn, aimHide, aimLate; int aimNb; float aimMoved; float aimP0[24][3]; };
+struct Trk { int idx; bool owned, refOk, head; float sc; int nb, frames; uint64_t alive[4]; float ref[4][48][12]; float path, bad, refRoot[3], refPsi, refT[48][3]; int away; long seq; bool aimOn, aimHide; };
 // relations seen on pieces that were the player's (piece bone, player bone, the constant): a piece showing one again is the player's
 // at once - a sheathed bow is back without the player having to walk first
 struct RelMem { int pb, b; float C[12]; }; static RelMem g_relMem[48]; static int g_relN, g_relNext;
@@ -757,7 +755,7 @@ static void FpTurnSkeletons(float* tex, int rows, int ti) {
     }
     sp.ready = true; g_snapNew = &sp;
 }
-static const float kFpEyeUp = 9.0f, kFpEyeFwd = 8.0f; static volatile int g_fpBoxSize;   // build 147: Ctrl+F11 test, head box sizes 0..4   // eyes from the head joint, game units
+static const float kFpEyeFwd = 8.0f;   // eyes from the head joint, game units
 // build 144: the eye point in the head, with the menu's adjustment. Build 145: in testing the head bone's second axis (U) moved the eye
 // sideways and U x F moved it up and down, so the menu's side goes along U and its height along U x F.
 static void FpEyePoint(const float* J, const float* U, const float* F, float* e) {
@@ -833,7 +831,7 @@ static void BtUnlock(IDirect3DTexture9* t) {
 }
 // build 111: first person - the player's own skinned meshes (skeleton slot 0,0 of the bone texture; not the shadow passes) are
 // drawn with a clip plane that removes everything within FpHide of the eye plane: the head goes, the body stays when looking down
-volatile bool g_fpHideOnX; static volatile bool& g_fpHideOn = g_fpHideOnX; static volatile long g_fpClipped, g_fpClippedEq, g_fpClippedHead, g_fpFolded;
+volatile bool g_fpHideOnX; static volatile bool& g_fpHideOn = g_fpHideOnX; static volatile long g_fpClipped, g_fpClippedEq, g_fpClippedHead;
 static HRESULT FpSetRS(IDirect3DDevice9* d, D3DRENDERSTATETYPE st, DWORD v);
 static float g_fpPlB[2][4], g_fpPl[6][4]; static volatile bool g_fpNoCuts;   // F4 (test aid): no head cut, no gear hiding, no own bone texture
 extern IDirect3DTexture9* g_fpA2X; extern volatile long g_fpA2SeqX;
@@ -877,108 +875,6 @@ static bool FpBindPlayerTex(IDirect3DDevice9* d, int samp, const Snap* S) {
 static void FpUnbindPlayerTex(IDirect3DDevice9* d) { d->SetTexture(g_fpPrevSamp, g_fpPrevTex); if (g_fpPrevTex) { g_fpPrevTex->Release(); g_fpPrevTex = nullptr; } }
 // returns bits: 1 = clip plane on, 2 = second pass wanted, 4 = own bone texture bound
 static float g_fpNearPl[4]; static bool g_fpNearOk;   // build 140
-// build 143: the hair is drawn with the player's own skeleton (142 test: hiding slot 0,0 hid it). For the eyes the player is drawn
-// from a second copy of its bones in which the head's bones are folded into one point, so head, face and hair vanish there while
-// the shadow passes keep the whole body. Ctrl+F11 picks which bones are folded (test): 1 head (15), 2 neck and head (14, 15),
-// build 144: 1 head, 2 every bone in the head (any number), 3 head and every bone after the body's 48, 4 both, 0 none.
-static volatile int g_fpHairTest = 0;
-static bool FpBindEyeTex(IDirect3DDevice9* d, int samp, const Snap* S, int mode) {
-    if (!g_fpEyeX) { static bool failed; if (failed) return false;
-        if (FAILED(d->CreateTexture(1024, 64, 1, D3DUSAGE_DYNAMIC, D3DFMT_A32B32G32R32F, D3DPOOL_DEFAULT, &g_fpEyeX, nullptr)) || !g_fpEyeX) { failed = true; g_fpEyeX = nullptr; Log("fp: could not create the eyes' bone texture"); return false; } }
-    if (g_fpEyeSeqX != S->seq || g_fpEyeModeX != mode) {
-        D3DLOCKED_RECT lr; if (FAILED(FpTexLockRaw(g_fpEyeX, &lr, D3DLOCK_DISCARD)) || !lr.pBits) return false;
-        for (int r = 0; r < S->rows; r++) memcpy((uint8_t*)lr.pBits + (size_t)r * lr.Pitch, S->tex[r], 16384);
-        float* row0 = (float*)lr.pBits;   // slot 0,0 starts at texel 0 of row 0; 3 texels (12 floats) per bone
-        float J[3], U[3], F[3];
-        if (FpHeadFrame(row0 + 15 * 12, J, U, F)) {
-            auto fold = [&](int b) { float* M = row0 + b * 12; for (int r = 0; r < 3; r++) { M[r * 4] = M[r * 4 + 1] = M[r * 4 + 2] = 0; M[r * 4 + 3] = J[r]; } };
-            // build 144: 143 showed the face skin goes with the head bone but hair, brows and lashes do not, and none of bones 0-95 carry
-            // them. The player's skeleton runs on past 96 (face rig, hair chains) up to where the next skeleton starts in the row.
-            const uint16_t now = (uint16_t)g_camSeq; int nB = 48;
-            while (nB < 341 && (uint16_t)(now - g_slotSeen[nB * 3]) >= 4) nB++;
-            fold(15);
-            int nf = 1;
-            for (int b = 0; b < nB; b++) { if (b == 15) continue;
-                const float* M = row0 + b * 12; const float o[3] = { M[3] - J[0], M[7] - J[1], M[11] - J[2] };
-                const float dist = sqrtf(o[0] * o[0] + o[1] * o[1] + o[2] * o[2]), up = o[0] * U[0] + o[1] * U[1] + o[2] * U[2];
-                bool f = false;
-                if (mode == 2) f = dist < 60.0f && up > -10.0f;          // every bone in the head, whatever its number
-                if (mode == 3) f = b >= 48;                               // every bone after the body's 48
-                if (mode == 4) f = b >= 48 || (dist < 60.0f && up > -10.0f);
-                if (f) { fold(b); nf++; }
-            }
-            static int dumped[5];
-            if (mode >= 1 && mode <= 4 && dumped[mode] < 1) { dumped[mode]++;
-                Log("fp: head fold %d: the player's skeleton runs to bone %d (until the next skeleton in the row), %d bones folded", mode, nB, nf);
-                char line[600]; int n = 0; line[0] = 0;
-                for (int b = 0; b < nB; b++) { const float* M = row0 + b * 12; const float o[3] = { M[3] - J[0], M[7] - J[1], M[11] - J[2] };
-                    const float dist = sqrtf(o[0] * o[0] + o[1] * o[1] + o[2] * o[2]), up = o[0] * U[0] + o[1] * U[1] + o[2] * U[2];
-                    const float sc = sqrtf(M[0] * M[0] + M[4] * M[4] + M[8] * M[8]);
-                    n += snprintf(line + n, sizeof(line) - n, " %d:%.0f/%.0f/s%.0f", b, dist, up, sc);
-                    if (n > 520 || b == nB - 1) { Log("fp:   bones (number:distance from the head joint/height above it/scale)%s", line); n = 0; line[0] = 0; } }
-            }
-        }
-        FpTexUnlockRaw(g_fpEyeX); g_fpEyeSeqX = S->seq; g_fpEyeModeX = mode;
-    }
-    d->SetTexture(D3DVERTEXTEXTURESAMPLER0 + samp, g_fpEyeX);
-    return true;
-}
-static UINT g_dipNV, g_dipPC, g_dipMin, g_dipStart; static INT g_dipBase;
-// build 145: the player's meshes as drawn in the eyes, each with the bones its vertices use (read once from its buffers), and a
-// Ctrl+F11 test that hides one mesh at a time in the eyes so the hair and face meshes can be named.
-struct FpMesh { UINT nv, pc; };
-static FpMesh g_fpMesh[64]; static int g_fpMeshN; static volatile int g_fpHideMesh;
-static void FpMeshBones(IDirect3DDevice9* d, int k) {
-    char out[700]; int n = 0; out[0] = 0;
-    IDirect3DVertexDeclaration9* vd = nullptr; if (FAILED(d->GetVertexDeclaration(&vd)) || !vd) { Log("fp: mesh %d: no vertex declaration", k); return; }
-    D3DVERTEXELEMENT9 el[MAXD3DDECLLENGTH + 1]; UINT ne = 0; vd->GetDeclaration(el, &ne); vd->Release();
-    int bi = -1, bw = -1; for (UINT i = 0; i < ne; i++) { if (el[i].Stream == 0xFF) break; if (el[i].Usage == D3DDECLUSAGE_BLENDINDICES && bi < 0) bi = (int)i; if (el[i].Usage == D3DDECLUSAGE_BLENDWEIGHT && bw < 0) bw = (int)i; }
-    if (bi < 0) { Log("fp: mesh %d: no bone indices in its vertices", k); return; }
-    IDirect3DVertexBuffer9* vb = nullptr; UINT off = 0, stride = 0;
-    if (FAILED(d->GetStreamSource(el[bi].Stream, &vb, &off, &stride)) || !vb || !stride) { if (vb) vb->Release(); Log("fp: mesh %d: no vertex buffer", k); return; }
-    IDirect3DIndexBuffer9* ib = nullptr; d->GetIndices(&ib);
-    D3DVERTEXBUFFER_DESC vdsc; vb->GetDesc(&vdsc); D3DINDEXBUFFER_DESC idsc = {}; if (ib) ib->GetDesc(&idsc);
-    const UINT isz = idsc.Format == D3DFMT_INDEX32 ? 4 : 2;
-    void* vp = nullptr; void* ip = nullptr;
-    HRESULT hv = vb->Lock(0, 0, &vp, D3DLOCK_READONLY), hi = ib ? ib->Lock(g_dipStart * isz, g_fpMesh[k].pc * 3 * isz, &ip, D3DLOCK_READONLY) : E_FAIL;
-    if (SUCCEEDED(hv) && vp && SUCCEEDED(hi) && ip) {
-        int dom[256] = {}, any[256] = {}; int bad = 0;
-        const UINT ni = g_fpMesh[k].pc * 3;
-        for (UINT t = 0; t < ni; t += 3) {   // one vertex per triangle is enough for a histogram
-            const UINT vi = (UINT)(g_dipBase + (int)(isz == 4 ? ((const uint32_t*)ip)[t] : ((const uint16_t*)ip)[t]));
-            if ((size_t)off + (size_t)(vi + 1) * stride > vdsc.Size) { bad++; continue; }
-            const uint8_t* v = (const uint8_t*)vp + off + (size_t)vi * stride;
-            int ix[4] = {}; float w[4] = { 1, 0, 0, 0 }; const uint8_t* pi = v + el[bi].Offset;
-            switch (el[bi].Type) {
-                case D3DDECLTYPE_UBYTE4: case D3DDECLTYPE_UBYTE4N: for (int j = 0; j < 4; j++) ix[j] = pi[j]; break;
-                case D3DDECLTYPE_D3DCOLOR: ix[0] = pi[2]; ix[1] = pi[1]; ix[2] = pi[0]; ix[3] = pi[3]; break;
-                case D3DDECLTYPE_SHORT2: case D3DDECLTYPE_SHORT2N: for (int j = 0; j < 2; j++) ix[j] = ((const int16_t*)pi)[j]; break;
-                case D3DDECLTYPE_SHORT4: case D3DDECLTYPE_SHORT4N: for (int j = 0; j < 4; j++) ix[j] = ((const int16_t*)pi)[j]; break;
-                case D3DDECLTYPE_FLOAT1: case D3DDECLTYPE_FLOAT2: case D3DDECLTYPE_FLOAT3: case D3DDECLTYPE_FLOAT4: for (int j = 0; j <= (int)(el[bi].Type - D3DDECLTYPE_FLOAT1); j++) ix[j] = (int)((const float*)pi)[j]; break;
-                default: break; }
-            if (bw >= 0) { const uint8_t* pw = v + el[bw].Offset;
-                switch (el[bw].Type) {
-                    case D3DDECLTYPE_UBYTE4N: for (int j = 0; j < 4; j++) w[j] = pw[j] / 255.0f; break;
-                    case D3DDECLTYPE_D3DCOLOR: w[0] = pw[2] / 255.0f; w[1] = pw[1] / 255.0f; w[2] = pw[0] / 255.0f; w[3] = pw[3] / 255.0f; break;
-                    case D3DDECLTYPE_SHORT2N: for (int j = 0; j < 2; j++) w[j] = ((const int16_t*)pw)[j] / 32767.0f; w[2] = w[3] = 0; break;
-                    case D3DDECLTYPE_SHORT4N: for (int j = 0; j < 4; j++) w[j] = ((const int16_t*)pw)[j] / 32767.0f; break;
-                    case D3DDECLTYPE_USHORT2N: for (int j = 0; j < 2; j++) w[j] = ((const uint16_t*)pw)[j] / 65535.0f; w[2] = w[3] = 0; break;
-                    case D3DDECLTYPE_USHORT4N: for (int j = 0; j < 4; j++) w[j] = ((const uint16_t*)pw)[j] / 65535.0f; break;
-                    case D3DDECLTYPE_FLOAT1: case D3DDECLTYPE_FLOAT2: case D3DDECLTYPE_FLOAT3: case D3DDECLTYPE_FLOAT4: { int m = (int)(el[bw].Type - D3DDECLTYPE_FLOAT1); float s2 = 0; for (int j = 0; j < 4; j++) w[j] = 0; for (int j = 0; j <= m; j++) { w[j] = ((const float*)pw)[j]; s2 += w[j]; } if (m < 3) w[m + 1] = 1 - s2; } break;
-                    default: break; } }
-            int best = 0; for (int j = 1; j < 4; j++) if (w[j] > w[best]) best = j;
-            if (ix[best] >= 0 && ix[best] < 256) dom[ix[best]]++;
-            for (int j = 0; j < 4; j++) if (w[j] > 0.1f && ix[j] >= 0 && ix[j] < 256) any[ix[j]]++;
-        }
-        n += snprintf(out + n, sizeof(out) - n, "main bones");
-        for (int b = 0; b < 256 && n < 400; b++) if (dom[b]) n += snprintf(out + n, sizeof(out) - n, " %d(%d)", b, dom[b]);
-        n += snprintf(out + n, sizeof(out) - n, "; all bones");
-        for (int b = 0; b < 256 && n < 680; b++) if (any[b]) n += snprintf(out + n, sizeof(out) - n, " %d", b);
-        Log("fp: mesh %d (%u vertices, %u triangles; index type %d, weight type %d, stride %u, pool %d, out of range %d): %s", k + 1, g_fpMesh[k].nv, g_fpMesh[k].pc, (int)el[bi].Type, bw >= 0 ? (int)el[bw].Type : -1, stride, (int)vdsc.Pool, bad, out);
-    } else Log("fp: mesh %d (%u vertices, %u triangles): buffers could not be read (vertex 0x%08lx pool %d, index 0x%08lx pool %d)", k + 1, g_fpMesh[k].nv, g_fpMesh[k].pc, (unsigned long)hv, (int)vdsc.Pool, (unsigned long)hi, (int)idsc.Pool);
-    if (SUCCEEDED(hv) && vp) vb->Unlock(); if (SUCCEEDED(hi) && ip) ib->Unlock();
-    vb->Release(); if (ib) ib->Release();
-}
 static int FpClipPre(IDirect3DDevice9* d) {
     const FpVsInfo* v = FpVs(g_curVS);
     if (!v || v->samp < 0 || v->skinReg < 0 || v->skinReg >= 64) return 0;
@@ -987,7 +883,7 @@ static int FpClipPre(IDirect3DDevice9* d) {
     const int tx = (int)(sk[1] * 1024.0f + 0.5f), ty = (int)(sk[2] * 64.0f + 0.5f);
     if (tx < 0 || tx > 1021 || ty < 0 || ty > 15) return 0;
     const int idx = ty * 1024 + tx; g_slotSeen[idx] = (uint16_t)g_camSeq;
-    const Snap* S = nullptr; bool skinnedDraw = false;
+    const Snap* S = nullptr;
     {   // build 128: the snapshot made from the very texture this draw has bound - camera, world and body from one frame
         IDirect3DBaseTexture9* bt = nullptr;
         if (SUCCEEDED(d->GetTexture(D3DVERTEXTEXTURESAMPLER0 + v->samp, &bt)) && bt) {
@@ -1008,22 +904,12 @@ static int FpClipPre(IDirect3DDevice9* d) {
             skinned = dc[f].skinned; vd->Release();
         }
         if (idx == 0) { if (skinned) InterlockedIncrement(&g_dgDeclYes); else InterlockedIncrement(&g_dgDeclNo); }
-        skinnedDraw = skinned;
         if (!skinned && g_declCheck) return 0;
     }
     const bool player = idx == 0; bool mine = player, onHead = false, aimHide = false; for (int i = 0; i < S->nEq && !mine; i++) if (S->eq[i] == idx) { mine = true; onHead = S->eqHead[i]; aimHide = S->eqAimHide[i]; }
     if (!mine) return 0;
     int rc = FpBindPlayerTex(d, v->samp, S) ? 4 : 0;
     if (v->shadow) return rc;
-    if (player) {   // build 145: the player's meshes in the eyes; Ctrl+F11 hides one of them
-        int k = -1; for (int i2 = 0; i2 < g_fpMeshN; i2++) if (g_fpMesh[i2].nv == g_dipNV && g_fpMesh[i2].pc == g_dipPC) { k = i2; break; }
-        if (k < 0 && g_fpMeshN < 64 && g_dipPC && skinnedDraw) { k = g_fpMeshN++; g_fpMesh[k] = { g_dipNV, g_dipPC }; FpMeshBones(d, k); }
-        if (false && k >= 0 && g_fpHideMesh == k + 1) {
-            static const float none[4] = { 0, 0, 0, -1 };
-            d->SetClipPlane(0, none); FpSetRS(d, D3DRS_CLIPPLANEENABLE, D3DCLIPPLANE0); return rc | 1;
-        }
-    }
-    if (player && (rc & 4) && g_fpHairTest) { if (FpBindEyeTex(d, v->samp, S, g_fpHairTest)) InterlockedIncrement(&g_fpFolded); }
     // build 149: aiming a bow (game view zoomed) bends the head and hair out of the head box. FpAimBody: 2 = the body is not drawn in
     // the eyes while aiming (the bow and arrow are equipment and stay), 1 = only what is near the eyes is cut (arms and hands stay).
     const int aimMode = (player || onHead) && dxr::GameViewZoomed() ? dxr::FpAimBody() : 0;
@@ -1053,10 +939,9 @@ static int FpClipPre(IDirect3DDevice9* d) {
         // right of the head, to its left, and in front of the face (FpClipMore). 116-128 dropped everything above the neck that was
         // not 24 cm in front of the face, which cut a raised bow arm into a floating hand.
         // build 146: the box was built with U as the head's up and U x F as its side - in fact U is the side and U x F the up (found with
-        // the eye menu), so the box lay on its side: one half of the head, face and hair was never cut. Ctrl+F11 (test) brings back the old box.
+        // the eye menu), so the box lay on its side: one half of the head, face and hair was never cut.
         float X[3] = { U[1] * F[2] - U[2] * F[1], U[2] * F[0] - U[0] * F[2], U[0] * F[1] - U[1] * F[0] };
         { const float t[3] = { U[0], U[1], U[2] }; memcpy(U, X, 12); memcpy(X, t, 12); }   // U = up, X = side
-        // build 147: box sizes to try (Ctrl+F11): half width, reach in front of the head joint, and how far below the joint the neck cut is
         // build 148: the size and depth are the menu's (Hidden head and hair area)
         float hw, hf, hd; dxr::FpHeadCut(&hw, &hf, &hd);
         const float Pn[3] = { J[0] - U[0] * hd, J[1] - U[1] * hd, J[2] - U[2] * hd };
@@ -1989,7 +1874,7 @@ template <class F> static void ReticleDraws(IDirect3DDevice9* d, const Tweak& tw
     float pc[2][4] = { { 0, 0, 0, a * 2.5f }, { 1, 1, 1, 0 } }; oPSC(d, 4, pc[0], 2);
 }
 static HRESULT STDMETHODCALLTYPE hkDP(IDirect3DDevice9* d, D3DPRIMITIVETYPE t, UINT a, UINT b) { R1NoteIfEye(); HPScope _hp(HP_DP); g_fDraws++; if (g_diagOn || CAPON) RefreshTexState(d); if (g_diagOn) DiagDraw(); if (g_inBandRT) return D3D_OK; if (g_movieHold > 0 && (RefreshStream(d), MovieBar(t, a, b))) return D3D_OK; OVERLAY_SKIP(); bool ui = UiPreDraw(d); UI_SKIP(); if (ui && (RefreshStream(d), ParkedIcon(t, a, b))) { UiPost(d, ui); return D3D_OK; } if (CAPON) { g_da = { 1, t, a, 0, b, nullptr, 0, 0, b, d }; CapDraw(RA, b); PostRec(RA, b); } Tweak tw; if (UiTweakPre(d, tw) == TW_RETICLE) ReticleDraws(d, tw, [&] { oDP(d, t, a, b); }); HRESULT hr = oDP(d, t, a, b); if (tw.kind) UiTweakPost(d, tw); UiPost(d, ui); return hr; }
-static HRESULT STDMETHODCALLTYPE hkDIP(IDirect3DDevice9* d, D3DPRIMITIVETYPE t, INT a, UINT b, UINT c, UINT e, UINT f) { R1NoteIfEye(); const int fpClip = (g_fpHideOn && !g_fpNoCuts) ? (g_dipNV = c, g_dipPC = f, g_dipMin = b, g_dipStart = e, g_dipBase = a, FpClipPre(d)) : 0; for (int k = 0; k < g_intzN; k++) if (g_curDS == g_intz[k].surf) { g_intz[k].draws++; break; } HPScope _hp(HP_DIP); g_fDraws++; if (g_diagOn || CAPON) RefreshTexState(d); if (g_diagOn) DiagDraw(); if (g_inBandRT) return D3D_OK; OVERLAY_SKIP(); if (PrimPre(d, t, a, b, c, e, f)) return D3D_OK; bool ui = UiPreDraw(d); UI_SKIP(); if (CAPON) { g_da = { 2, t, (UINT)a, b, c, nullptr, 0, e, f, d }; CapDraw(RA, f); PostRec(RA, f); } static unsigned dipN; bool timed = g_prof && (++dipN & 15) == 0; double t0 = timed ? NowMs() : 0; Tweak tw; if (UiTweakPre(d, tw) == TW_RETICLE) ReticleDraws(d, tw, [&] { oDIP(d, t, a, b, c, e, f); }); HRESULT hr = oDIP(d, t, a, b, c, e, f); if (fpClip & 2) { for (int ps = 0; ps < 3; ps++) { FpClipMore(d, ps); oDIP(d, t, a, b, c, e, f); } } if (fpClip & 1) oSetRS(d, D3DRS_CLIPPLANEENABLE, 0); if (fpClip & 4) FpUnbindPlayerTex(d); if (tw.kind) UiTweakPost(d, tw); if (timed) g_s.drawMs += (NowMs() - t0) * 16.0; UiPost(d, ui); PrimPost(d); return hr; }
+static HRESULT STDMETHODCALLTYPE hkDIP(IDirect3DDevice9* d, D3DPRIMITIVETYPE t, INT a, UINT b, UINT c, UINT e, UINT f) { R1NoteIfEye(); const int fpClip = (g_fpHideOn && !g_fpNoCuts) ? FpClipPre(d) : 0; for (int k = 0; k < g_intzN; k++) if (g_curDS == g_intz[k].surf) { g_intz[k].draws++; break; } HPScope _hp(HP_DIP); g_fDraws++; if (g_diagOn || CAPON) RefreshTexState(d); if (g_diagOn) DiagDraw(); if (g_inBandRT) return D3D_OK; OVERLAY_SKIP(); if (PrimPre(d, t, a, b, c, e, f)) return D3D_OK; bool ui = UiPreDraw(d); UI_SKIP(); if (CAPON) { g_da = { 2, t, (UINT)a, b, c, nullptr, 0, e, f, d }; CapDraw(RA, f); PostRec(RA, f); } static unsigned dipN; bool timed = g_prof && (++dipN & 15) == 0; double t0 = timed ? NowMs() : 0; Tweak tw; if (UiTweakPre(d, tw) == TW_RETICLE) ReticleDraws(d, tw, [&] { oDIP(d, t, a, b, c, e, f); }); HRESULT hr = oDIP(d, t, a, b, c, e, f); if (fpClip & 2) { for (int ps = 0; ps < 3; ps++) { FpClipMore(d, ps); oDIP(d, t, a, b, c, e, f); } } if (fpClip & 1) oSetRS(d, D3DRS_CLIPPLANEENABLE, 0); if (fpClip & 4) FpUnbindPlayerTex(d); if (tw.kind) UiTweakPost(d, tw); if (timed) g_s.drawMs += (NowMs() - t0) * 16.0; UiPost(d, ui); PrimPost(d); return hr; }
 static HRESULT STDMETHODCALLTYPE hkDPUP(IDirect3DDevice9* d, D3DPRIMITIVETYPE t, UINT a, const void* p, UINT s) { R1NoteIfEye(); g_fDraws++; if (g_diagOn || CAPON) RefreshTexState(d); if (g_diagOn) DiagDraw(); g_s.drawsUP++; OVERLAY_SKIP(); bool ui = UiPreDraw(d); UI_SKIP(); if (CAPON) { g_da = { 3, t, 0, 0, a, p, s, 0, a, d }; CapDraw(RA, a); PostRec(RA, a); } HRESULT hr = oDPUP(d, t, a, p, s); UiPost(d, ui); return hr; }
 static HRESULT STDMETHODCALLTYPE hkDIPUP(IDirect3DDevice9* d, D3DPRIMITIVETYPE t, UINT a, UINT b, UINT c, const void* i, D3DFORMAT f, const void* v, UINT s) { R1NoteIfEye();
     g_fDraws++; if (g_diagOn || CAPON) RefreshTexState(d); if (g_diagOn) DiagDraw(); g_s.drawsUP++; OVERLAY_SKIP(); bool ui = UiPreDraw(d); UI_SKIP(); if (CAPON) { g_da = { 4, t, a, b, c, v, s, 0, c, d }; CapDraw(RA, c); PostRec(RA, c); } HRESULT hr = oDIPUP(d, t, a, b, c, i, f, v, s); UiPost(d, ui); return hr;
@@ -2278,7 +2163,7 @@ static void FpFindTarget(void* cam, const float* V, const float* P) {
                     InterlockedExchange(&g_dgDeclYes, 0); InterlockedExchange(&g_dgDeclNo, 0);
                     Log("fp: diag - %ld bone-texture unlocks, %ld player/equipment draws from the mod's bone texture; snapshot taken from the bound texture %ld times, guessed %ld times",
                         InterlockedExchange(&g_dgUnlock, 0), InterlockedExchange(&g_dgBound, 0), InterlockedExchange(&g_dgTexHit, 0), InterlockedExchange(&g_dgTexMiss, 0)); g_dgOrderN = 0; } }
-                { static DWORD lastC; if (g_fpHideOn && nowT - lastC > 10000) { lastC = nowT; Log("fp: own-body cut used on %ld draws, carried-equipment cut on %ld, hair / headwear hidden on %ld, head folded (mode %d) on %ld draws in the last 10 s", InterlockedExchange(&g_fpClipped, 0), InterlockedExchange(&g_fpClippedEq, 0), InterlockedExchange(&g_fpClippedHead, 0), (int)g_fpHairTest, InterlockedExchange(&g_fpFolded, 0)); } }
+                { static DWORD lastC; if (g_fpHideOn && nowT - lastC > 10000) { lastC = nowT; Log("fp: own-body cut used on %ld draws, carried-equipment cut on %ld, hair / headwear hidden on %ld draws in the last 10 s", InterlockedExchange(&g_fpClipped, 0), InterlockedExchange(&g_fpClippedEq, 0), InterlockedExchange(&g_fpClippedHead, 0)); } }
                 if ((int)ok != state) { state = ok; Log("fp: %s (camera class %p, distance %.0f)", ok ? "character found under the camera target - first person available" : "no character under the camera target - first person paused", *(void* const*)o, dist); }
             }
             memcpy(g_fpTarget, tv, 12); memcpy(g_fpCam, cp, 12); g_fpHave = true;
