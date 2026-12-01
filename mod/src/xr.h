@@ -15,7 +15,9 @@ void ConfigureTracking(const wchar_t* ini);
 void SetFpEye(const float* target, bool valid);
 void FpEyeAdjust(float* rightUpFwd);
 // build 148: the VR menu's first-person settings
-void FpHeadCut(float* halfWidth, float* front, float* depth); bool FpTurnBodyOn(); bool FpHideBackOn(); float FpSmoothSec();   // build 144: the player's eye offset from the menu, game units (cm)
+void FpHeadCut(float* halfWidth, float* front, float* depth); bool FpTurnBodyOn(); bool FpHideBackOn(); float FpSmoothSec();
+int FpAimBody();   // build 149: while aiming (bow): 0 body shown, 1 the body near the eyes hidden, 2 body hidden
+bool FpNearPlaneAt(float metres, float* pl);   // build 144: the player's eye offset from the menu, game units (cm)
 bool FirstPerson();
 bool FpClipPlane(float* plane4);
 bool FpNearPlane(float* plane4);   // build 140: own body closer than FpNear to the eye is cut (hair, large heads)

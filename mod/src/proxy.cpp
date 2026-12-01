@@ -989,6 +989,10 @@ static int FpClipPre(IDirect3DDevice9* d) {
         }
     }
     if (player && (rc & 4) && g_fpHairTest) { if (FpBindEyeTex(d, v->samp, S, g_fpHairTest)) InterlockedIncrement(&g_fpFolded); }
+    // build 149: aiming a bow (game view zoomed) bends the head and hair out of the head box. FpAimBody: 2 = the body is not drawn in
+    // the eyes while aiming (the bow and arrow are equipment and stay), 1 = only what is near the eyes is cut (arms and hands stay).
+    const int aimMode = (player || onHead) && dxr::GameViewZoomed() ? dxr::FpAimBody() : 0;
+    if (aimMode == 2) { static const float none[4] = { 0, 0, 0, -1 }; d->SetClipPlane(0, none); FpSetRS(d, D3DRS_CLIPPLANEENABLE, D3DCLIPPLANE0); return rc | 1; }
     if (onHead) {   // build 141: hair, beard, helmet - not drawn in the eyes at all (the shadow keeps them)
         static const float none[4] = { 0, 0, 0, -1 };   // clip space: w > 0 everywhere in view, so everything is cut
         d->SetClipPlane(0, none); FpSetRS(d, D3DRS_CLIPPLANEENABLE, D3DCLIPPLANE0); InterlockedIncrement(&g_fpClippedHead);
@@ -1027,7 +1031,7 @@ static int FpClipPre(IDirect3DDevice9* d) {
             && dxr::WorldPlaneToClip(wRi, g_fpPl[3]) && dxr::WorldPlaneToClip(wLi, g_fpPl[4]) && dxr::WorldPlaneToClip(wFr, g_fpPl[5]);
         if (okp) {
             // build 140: plus the near cut in every pass (plane 5)
-            g_fpNearOk = dxr::FpNearPlane(g_fpNearPl);
+            g_fpNearOk = aimMode == 1 ? dxr::FpNearPlaneAt(0.45f, g_fpNearPl) : dxr::FpNearPlane(g_fpNearPl);
             d->SetClipPlane(0, cA);
             if (g_fpNearOk) d->SetClipPlane(5, g_fpNearPl);
             FpSetRS(d, D3DRS_CLIPPLANEENABLE, D3DCLIPPLANE0 | (g_fpNearOk ? D3DCLIPPLANE5 : 0)); InterlockedIncrement(&g_fpClipped);

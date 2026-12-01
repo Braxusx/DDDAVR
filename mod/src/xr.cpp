@@ -358,7 +358,7 @@ static WORD PadMask(const wchar_t* t) {   // "RB+B" -> XInput button bits; unkno
 // FpEyeForward in [VR] (build 145: FpEyeSide / FpEyeHeight - 144 had the two swapped, its saved values are not reused). 0 0 0 is the eye point the mod always used (9 cm above and 8 cm in front of the head joint).
 static float g_fpAdj[3]; static bool g_fpAdjRead;
 // build 148: the VR menu's first-person settings (read once from ddda_vr.ini, changed by the menu, written when it closes)
-static int g_hcSize = 3, g_hcDepth = 24, g_turnBody = 1, g_hideBack = 1; static float g_smooth = 0.30f;
+static int g_hcSize = 3, g_hcDepth = 24, g_turnBody = 1, g_hideBack = 1, g_aimBody = 1; static float g_smooth = 0.30f;
 static const float kHcSize[5][2] = { { 13, 17 }, { 18, 22 }, { 23, 26 }, { 28, 30 }, { 35, 35 } };   // half width, reach in front of the head joint (cm)
 static void FpAdjRead() { if (g_fpAdjRead || !g_iniPath[0]) return; g_fpAdjRead = true; static const wchar_t* k[3] = { L"FpEyeSide", L"FpEyeHeight", L"FpEyeForward" };
     for (int i = 0; i < 3; i++) { wchar_t u[32]; GetPrivateProfileStringW(L"VR", k[i], L"0", u, 32, g_iniPath); float v = (float)_wtof(u); if (v < -20) v = -20; if (v > 20) v = 20; g_fpAdj[i] = v; }
@@ -366,6 +366,7 @@ static void FpAdjRead() { if (g_fpAdjRead || !g_iniPath[0]) return; g_fpAdjRead 
     g_hcDepth = GetPrivateProfileIntW(L"VR", L"FpHeadCutDepth", 24, g_iniPath); if (g_hcDepth < 0) g_hcDepth = 0; if (g_hcDepth > 40) g_hcDepth = 40;
     g_turnBody = GetPrivateProfileIntW(L"VR", L"FpTurnBody", 1, g_iniPath) ? 1 : 0;
     g_hideBack = GetPrivateProfileIntW(L"VR", L"FpHideBack", 1, g_iniPath) ? 1 : 0;
+    g_aimBody = GetPrivateProfileIntW(L"VR", L"FpAimBody", 1, g_iniPath); if (g_aimBody < 0 || g_aimBody > 2) g_aimBody = 1;
     { wchar_t u[32]; GetPrivateProfileStringW(L"VR", L"FpSmooth", L"0.30", u, 32, g_iniPath); g_smooth = (float)_wtof(u); if (g_smooth < 0) g_smooth = 0; if (g_smooth > 1) g_smooth = 1; }
     Log("xr: first-person eye adjust right %.1f, up %.1f, forward %.1f cm; head cut size %d, %d cm below the head; turn body %d, smoothing %.2f s, hide carried weapons %d",
         g_fpAdj[0], g_fpAdj[1], g_fpAdj[2], g_hcSize, g_hcDepth, g_turnBody, g_smooth, g_hideBack); }
@@ -373,6 +374,7 @@ void FpHeadCut(float* halfWidth, float* front, float* depth) { FpAdjRead(); *hal
 bool FpTurnBodyOn() { FpAdjRead(); return g_turnBody != 0; }
 bool FpHideBackOn() { FpAdjRead(); return g_hideBack != 0; }
 float FpSmoothSec() { FpAdjRead(); return g_smooth; }
+int FpAimBody() { FpAdjRead(); return g_aimBody; }
 void FpEyeAdjust(float* o) { FpAdjRead(); memcpy(o, g_fpAdj, 12); }
 void SetFpEye(const float* target, bool valid) { if (valid) memcpy(g_fpEye, target, 12); g_fpEyeValid = valid; }
 bool FirstPerson() { return g_fp != 0; }
@@ -382,6 +384,13 @@ bool FpLookDir(float* fx, float* fz) { if (!g_fpLookOk || !g_fpActive) return fa
 bool FpClipPlane(float* pl) {
     if (!g_fpActive || g_fpHide <= 0 || !g_projValid) return false;
     const float p10 = g_modP[10], p14 = g_modP[14], d = g_fpHide * g_scale;
+    if (fabsf(g_modP[11] + 1) > 1e-3f || fabsf(p14) < 1e-3f) return false;
+    pl[0] = 0; pl[1] = 0; pl[2] = -d / p14; pl[3] = 1 - d * p10 / p14;
+    return true;
+}
+bool FpNearPlaneAt(float m, float* pl) {   // build 149: the near cut at another distance (aiming)
+    if (!g_fpActive || m <= 0 || !g_projValid) return false;
+    const float p10 = g_modP[10], p14 = g_modP[14], d = m * g_scale;
     if (fabsf(g_modP[11] + 1) > 1e-3f || fabsf(p14) < 1e-3f) return false;
     pl[0] = 0; pl[1] = 0; pl[2] = -d / p14; pl[3] = 1 - d * p10 / p14;
     return true;
@@ -987,11 +996,11 @@ static void InstallPadHook() {   // the game imports XInputGetState from XINPUT1
     Log("xr: gamepad hook on the game's XInputGetState: %d import(s) patched", patched);
 }
 
-enum { M_VIEW, M_SIDE, M_FWD, M_UP, M_RESET, M_HCSIZE, M_HCDEPTH, M_TURN, M_SMOOTH, M_BACK, M_SCALE, M_CLOSE, M_N };
+enum { M_VIEW, M_SIDE, M_FWD, M_UP, M_RESET, M_HCSIZE, M_HCDEPTH, M_AIM, M_TURN, M_SMOOTH, M_BACK, M_SCALE, M_CLOSE, M_N };
 static const wchar_t* kMenuLabel[M_N] = { L"View", L"Camera left / right", L"Camera back / forward", L"Camera down / up", L"Camera position back to default",
-    L"Hidden head and hair area: size", L"Hidden head and hair area: depth", L"Turn the body with your view", L"Head motion smoothing", L"Hide weapons carried on the back", L"World scale", L"Close" };
+    L"Hidden head and hair area: size", L"Hidden head and hair area: depth", L"Body while aiming a bow", L"Turn the body with your view", L"Head motion smoothing", L"Hide weapons carried on the back", L"World scale", L"Close" };
 static int g_menuSel;
-static struct MenuSaved { int fp, hcSize, hcDepth, turn, back; float adj[3], smooth, scale; } g_menu0;
+static struct MenuSaved { int fp, hcSize, hcDepth, turn, back, aim; float adj[3], smooth, scale; } g_menu0;
 static void MenuRedraw() { InterlockedIncrement(&g_menuSeq); }
 static void MenuValue(int i, wchar_t* v, int n) {
     v[0] = 0;
@@ -1002,6 +1011,7 @@ static void MenuValue(int i, wchar_t* v, int n) {
         case M_UP: swprintf(v, n, L"%+.1f cm", g_fpAdj[1]); break;
         case M_HCSIZE: swprintf(v, n, L"%d of 5  (%d cm wide)", g_hcSize, (int)(2 * kHcSize[g_hcSize - 1][0])); break;
         case M_HCDEPTH: swprintf(v, n, L"%d cm below the head", g_hcDepth); break;
+        case M_AIM: wcsncpy(v, g_aimBody == 0 ? L"Shown" : g_aimBody == 1 ? L"Hidden near the eyes" : L"Hidden", n); break;
         case M_TURN: wcsncpy(v, g_turnBody ? L"On" : L"Off", n); break;
         case M_SMOOTH: if (g_smooth < 0.001f) wcsncpy(v, L"Off", n); else swprintf(v, n, L"%.2f s", g_smooth); break;
         case M_BACK: wcsncpy(v, g_hideBack ? L"On" : L"Off", n); break;
@@ -1011,7 +1021,7 @@ static void MenuValue(int i, wchar_t* v, int n) {
 static void MenuToggle() {
     FpAdjRead();
     if (!g_menuOpen) {
-        g_menu0 = { g_fp, g_hcSize, g_hcDepth, g_turnBody, g_hideBack, { g_fpAdj[0], g_fpAdj[1], g_fpAdj[2] }, g_smooth, g_scale };
+        g_menu0 = { g_fp, g_hcSize, g_hcDepth, g_turnBody, g_hideBack, g_aimBody, { g_fpAdj[0], g_fpAdj[1], g_fpAdj[2] }, g_smooth, g_scale };
         g_menuSel = 0; g_menuOpen = true; MenuRedraw(); Log("xr: menu opened"); return; }
     g_menuOpen = false;
     PadState ps; if (PadRead(ps)) g_padBlock = ps.btn & kMenuButtons;   // still held: kept from the game until let go
@@ -1019,7 +1029,7 @@ static void MenuToggle() {
     auto putI = [&](const wchar_t* k, int a, int b) { if (a != b && ini[0]) { swprintf(v, 32, L"%d", a); WritePrivateProfileStringW(L"VR", k, v, ini); saved = true; } };
     auto putF = [&](const wchar_t* k, float a, float b, const wchar_t* fmt) { if (fabsf(a - b) > 0.0001f && ini[0]) { swprintf(v, 32, fmt, a); WritePrivateProfileStringW(L"VR", k, v, ini); saved = true; } };
     putI(L"FirstPerson", g_fp, g_menu0.fp); putI(L"FpHeadCutSize", g_hcSize, g_menu0.hcSize); putI(L"FpHeadCutDepth", g_hcDepth, g_menu0.hcDepth);
-    putI(L"FpTurnBody", g_turnBody, g_menu0.turn); putI(L"FpHideBack", g_hideBack, g_menu0.back);
+    putI(L"FpTurnBody", g_turnBody, g_menu0.turn); putI(L"FpHideBack", g_hideBack, g_menu0.back); putI(L"FpAimBody", g_aimBody, g_menu0.aim);
     putF(L"FpEyeSide", g_fpAdj[0], g_menu0.adj[0], L"%.1f"); putF(L"FpEyeHeight", g_fpAdj[1], g_menu0.adj[1], L"%.1f"); putF(L"FpEyeForward", g_fpAdj[2], g_menu0.adj[2], L"%.1f");
     putF(L"FpSmooth", g_smooth, g_menu0.smooth, L"%.2f"); putF(L"WorldScale", g_scale, g_menu0.scale, L"%.2f");
     if (saved) ShowMessage(L"Settings saved", 2.0);
@@ -1033,6 +1043,7 @@ static void MenuChange(int dir, bool action) {   // dir -1 / +1 = Left / Right; 
         case M_RESET: if (!action) return; g_fpAdj[0] = g_fpAdj[1] = g_fpAdj[2] = 0; break;
         case M_HCSIZE: if (action) return; g_hcSize += dir; if (g_hcSize < 1) g_hcSize = 1; if (g_hcSize > 5) g_hcSize = 5; break;
         case M_HCDEPTH: if (action) return; g_hcDepth += dir * 2; if (g_hcDepth < 0) g_hcDepth = 0; if (g_hcDepth > 40) g_hcDepth = 40; break;
+        case M_AIM: g_aimBody = (g_aimBody + (dir < 0 ? 2 : 1)) % 3; break;
         case M_TURN: g_turnBody = !g_turnBody; break;
         case M_SMOOTH: if (action) return; g_smooth = floorf(g_smooth * 20.0f + 0.5f) / 20.0f + dir * 0.05f; if (g_smooth < 0) g_smooth = 0; if (g_smooth > 1) g_smooth = 1; break;
         case M_BACK: g_hideBack = !g_hideBack; break;
@@ -1061,7 +1072,7 @@ static void MenuInput(double now, const PadState& ps, WORD pdown, bool havePad) 
     enp = en;
 }
 // the menu picture (GDI) and its head-locked quad
-static const UINT MW = 1024, MH = 900;
+static const UINT MW = 1024, MH = 960;
 static bool MenuPicture() {
     HDC dc = CreateCompatibleDC(nullptr);
     BITMAPINFO bi{}; bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = MW; bi.bmiHeader.biHeight = -(LONG)MH; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
