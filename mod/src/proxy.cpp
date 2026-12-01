@@ -687,7 +687,9 @@ static void FpTurnSkeletons(float* tex, int rows, int ti) {
         // 2) since the aim began - the bow raised from the back into the hand, the arrow drawn. The quiver and weapons on the back or
         // the belt stay where they are and stay hidden. (151 judged by the piece's first bone only: the bow's is the holder on the back.)
         if (t->idx && t->owned) {
-            const float* T = tex + 2 * 12; float ax[3][3]; bool okT = true;
+            // build 153: measured against the piece's own first bone (its holder), not the torso: in 152 the torso frame jumped by
+            // ~30 when the aim began and every piece passed. A bow's bones leave its holder; a quiver's or a sheathed weapon's do not.
+            const float* T = tex + idx * 4; float ax[3][3]; bool okT = true;
             for (int c2 = 0; c2 < 3 && okT; c2++) { const float l = sqrtf(T[c2] * T[c2] + T[4 + c2] * T[4 + c2] + T[8 + c2] * T[8 + c2]); if (!(l > 1e-3f)) okT = false; else for (int r = 0; r < 3; r++) ax[c2][r] = T[r * 4 + c2] / l; }
             if (dxr::GameViewZoomed() && okT) {
                 const int rowEnd = (idx / 1024 + 1) * 1024; int nbA = 1;
@@ -698,8 +700,8 @@ static void FpTurnSkeletons(float* tex, int rows, int ti) {
                 if (!t->aimOn) { t->aimOn = true; t->aimLate = now - zStart > 2; t->aimNb = nbA; t->aimMoved = 0; memcpy(t->aimP0, P, sizeof(float) * 3 * nbA); }
                 else for (int k = 0; k < nbA && k < t->aimNb; k++) { const float a = P[k][0] - t->aimP0[k][0], b = P[k][1] - t->aimP0[k][1], c3 = P[k][2] - t->aimP0[k][2];
                     const float m = sqrtf(a * a + b * b + c3 * c3); if (m > t->aimMoved && m < 1000.0f) t->aimMoved = m; }
-                const bool hide = !t->aimLate && t->aimMoved < 25.0f;   // a piece that appeared during the aim (the arrow) is shown
-                if (hide != t->aimHide) Log("fp: while aiming, equipment at bone texture %d,%d (%d bones) is %s (moved %.0f against the torso)", idx % 1024, idx / 1024, t->aimNb, hide ? "hidden" : "shown", t->aimMoved);
+                const bool hide = !t->aimLate && t->aimMoved < 20.0f;   // a piece that appeared during the aim (the arrow) is shown
+                if (hide != t->aimHide) Log("fp: while aiming, equipment at bone texture %d,%d (%d bones) is %s (a bone moved %.0f against its first)", idx % 1024, idx / 1024, t->aimNb, hide ? "hidden" : "shown", t->aimMoved);
                 t->aimHide = hide;
             } else { if (t->aimOn && t->aimHide) Log("fp: aim ended, equipment at bone texture %d,%d stayed hidden (moved %.0f)", idx % 1024, idx / 1024, t->aimMoved); t->aimOn = false; t->aimHide = false; }
         }
