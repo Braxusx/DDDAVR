@@ -700,7 +700,9 @@ static void FpTurnSkeletons(float* tex, int rows, int ti) {
                 if (!t->aimOn) { t->aimOn = true; t->aimLate = now - zStart > 2; t->aimNb = nbA; t->aimMoved = 0; memcpy(t->aimP0, P, sizeof(float) * 3 * nbA); }
                 else for (int k = 0; k < nbA && k < t->aimNb; k++) { const float a = P[k][0] - t->aimP0[k][0], b = P[k][1] - t->aimP0[k][1], c3 = P[k][2] - t->aimP0[k][2];
                     const float m = sqrtf(a * a + b * b + c3 * c3); if (m > t->aimMoved && m < 1000.0f) t->aimMoved = m; }
-                const bool hide = !t->aimLate && t->aimMoved < 20.0f;   // a piece that appeared during the aim (the arrow) is shown
+                // build 154: 153's log - the bow's bones moved 57-62 from its holder in the first frame, the arrow 45, while the quiver (25-29)
+                // and the sheathed weapons (23) swing on their straps. Shown from 40.
+                const bool hide = !t->aimLate && t->aimMoved < 40.0f;   // a piece that appeared during the aim (the arrow) is shown
                 if (hide != t->aimHide) Log("fp: while aiming, equipment at bone texture %d,%d (%d bones) is %s (a bone moved %.0f against its first)", idx % 1024, idx / 1024, t->aimNb, hide ? "hidden" : "shown", t->aimMoved);
                 t->aimHide = hide;
             } else { if (t->aimOn && t->aimHide) Log("fp: aim ended, equipment at bone texture %d,%d stayed hidden (moved %.0f)", idx % 1024, idx / 1024, t->aimMoved); t->aimOn = false; t->aimHide = false; }
