@@ -596,7 +596,7 @@ static IDirect3DTexture9* g_btCur; static Snap g_snap[6]; static Snap* volatile 
 // another character can do that. A piece is the player's once that has held over 60 units of the player's own movement; it is
 // re-tested when the relation breaks (drawn, sheathed) and dropped after 150 units of movement without one, or 170 away.
 // (123 went by a steady distance, which simulated or swinging pieces fail - they stayed unturned beside the turned body.)
-struct Trk { int idx; bool owned, refOk, head; float sc; int nb, frames; uint64_t alive[4]; float ref[4][48][12]; float path, bad, refRoot[3], refPsi, refT[48][3]; int away; long seq; bool aimOn, aimHide; int aimMask; float aimRef[3][12]; };
+struct Trk { int idx; bool owned, refOk, head; float sc; int nb, frames; uint64_t alive[4]; float ref[4][48][12]; float path, bad, refRoot[3], refPsi, refT[48][3]; int away; long seq; bool aimOn, aimHide, aimLate; int aimNb; float aimMoved; float aimP0[24][3]; };
 // relations seen on pieces that were the player's (piece bone, player bone, the constant): a piece showing one again is the player's
 // at once - a sheathed bow is back without the player having to walk first
 struct RelMem { int pb, b; float C[12]; }; static RelMem g_relMem[48]; static int g_relN, g_relNext;
@@ -610,6 +610,7 @@ static void FpTurnSkeletons(float* tex, int rows, int ti) {
         float dp = psi - g_trkPsi; while (dp > 3.14159265f) dp -= 6.2831853f; while (dp < -3.14159265f) dp += 6.2831853f; step += 60.0f * fabsf(dp); }
     memcpy(g_trkRoot, g_fpRoot, 12); g_trkPsi = psi; g_trkInit = true; g_turnPath += step;
     const float px = tex[3], py = tex[7], pz = tex[11];
+    static bool zPrev; static long zStart; { const bool z = dxr::GameViewZoomed(); if (z && !zPrev) zStart = now; zPrev = z; }   // build 152: when the aim began
     // build 141: hair, beards and helmets are models of their own, skinned at character scale (200+), so the "small skeleton" rule
     // never looked at them: they were neither cut nor turned. Such a skeleton is a candidate when its first bone lies near the head.
     float hJ[3] = { px, py + 160.0f, pz }; { float U0[3], F0[3]; FpHeadFrame(tex + 15 * 12, hJ, U0, F0); }
@@ -682,26 +683,25 @@ static void FpTurnSkeletons(float* tex, int rows, int ti) {
             t->owned = true; t->bad = 0; } }
         else { t->bad += step < 12.0f ? step : 12.0f; t->refOk = false; t->path = 0;   // relation broken: start again from this frame
             if (t->owned && t->bad > 150.0f) { t->owned = false; Log("fp: equipment at bone texture %d,%d no longer follows the player", idx % 1024, idx / 1024); } }
-        // build 151: while aiming, a piece is shown only when it follows a hand (bones 25 / 31: the arrow and the bow) and no longer
-        // follows the torso (bone 2: the quiver, and weapons on the back or the belt, stay with it). Watched from the start of each aim.
+        // build 152: while aiming, a piece is shown only once one of its bones has moved 25 cm or more against the torso (player bone
+        // 2) since the aim began - the bow raised from the back into the hand, the arrow drawn. The quiver and weapons on the back or
+        // the belt stay where they are and stay hidden. (151 judged by the piece's first bone only: the bow's is the holder on the back.)
         if (t->idx && t->owned) {
-            static const int kAimB[3] = { 2, 25, 31 };
-            if (dxr::GameViewZoomed()) {
-                float C3[3][12]; bool okc = true; const float* Sp = tex + idx * 4;
-                for (int k = 0; k < 3 && okc; k++) { const int b = kAimB[k]; if (!invOk[b]) { okc = false; break; } const float* Sb = tex + b * 12; const float* I = inv[b];
-                    for (int r = 0; r < 3; r++) { for (int c2 = 0; c2 < 3; c2++) C3[k][r * 4 + c2] = I[r * 3] * Sp[c2] + I[r * 3 + 1] * Sp[4 + c2] + I[r * 3 + 2] * Sp[8 + c2];
-                        C3[k][r * 4 + 3] = I[r * 3] * (Sp[3] - Sb[3]) + I[r * 3 + 1] * (Sp[7] - Sb[7]) + I[r * 3 + 2] * (Sp[11] - Sb[11]); } }
-                if (okc) {
-                    if (!t->aimOn) { t->aimOn = true; t->aimMask = 7; memcpy(t->aimRef, C3, sizeof C3); }
-                    else for (int k = 0; k < 3; k++) { if (!((t->aimMask >> k) & 1)) continue; bool same = true;
-                        for (int e2 = 0; e2 < 12 && same; e2++) same = fabsf(C3[k][e2] - t->aimRef[k][e2]) < ((e2 & 3) == 3 ? 0.012f : 0.005f);
-                        if (!same) t->aimMask &= ~(1 << k); }
-                    const bool hide = !((t->aimMask & 6) && !(t->aimMask & 1));
-                    if (hide != t->aimHide) Log("fp: while aiming, equipment at bone texture %d,%d is %s (follows%s%s%s)", idx % 1024, idx / 1024, hide ? "hidden" : "shown",
-                        (t->aimMask & 1) ? " the torso" : "", (t->aimMask & 2) ? " bone 25" : "", (t->aimMask & 4) ? " bone 31" : "");
-                    t->aimHide = hide;
-                } else t->aimHide = true;
-            } else { t->aimOn = false; t->aimHide = false; }
+            const float* T = tex + 2 * 12; float ax[3][3]; bool okT = true;
+            for (int c2 = 0; c2 < 3 && okT; c2++) { const float l = sqrtf(T[c2] * T[c2] + T[4 + c2] * T[4 + c2] + T[8 + c2] * T[8 + c2]); if (!(l > 1e-3f)) okT = false; else for (int r = 0; r < 3; r++) ax[c2][r] = T[r * 4 + c2] / l; }
+            if (dxr::GameViewZoomed() && okT) {
+                const int rowEnd = (idx / 1024 + 1) * 1024; int nbA = 1;
+                while (nbA < 24 && idx + (nbA + 1) * 3 <= rowEnd && idx + (nbA + 1) * 3 <= lim && (uint16_t)((uint16_t)now - g_slotSeen[idx + nbA * 3]) >= 4) nbA++;
+                float P[24][3];
+                for (int k = 0; k < nbA; k++) { const float* Sk = tex + (idx + k * 3) * 4; const float d3[3] = { Sk[3] - T[3], Sk[7] - T[7], Sk[11] - T[11] };
+                    for (int c2 = 0; c2 < 3; c2++) P[k][c2] = d3[0] * ax[c2][0] + d3[1] * ax[c2][1] + d3[2] * ax[c2][2]; }
+                if (!t->aimOn) { t->aimOn = true; t->aimLate = now - zStart > 2; t->aimNb = nbA; t->aimMoved = 0; memcpy(t->aimP0, P, sizeof(float) * 3 * nbA); }
+                else for (int k = 0; k < nbA && k < t->aimNb; k++) { const float a = P[k][0] - t->aimP0[k][0], b = P[k][1] - t->aimP0[k][1], c3 = P[k][2] - t->aimP0[k][2];
+                    const float m = sqrtf(a * a + b * b + c3 * c3); if (m > t->aimMoved && m < 1000.0f) t->aimMoved = m; }
+                const bool hide = !t->aimLate && t->aimMoved < 25.0f;   // a piece that appeared during the aim (the arrow) is shown
+                if (hide != t->aimHide) Log("fp: while aiming, equipment at bone texture %d,%d (%d bones) is %s (moved %.0f against the torso)", idx % 1024, idx / 1024, t->aimNb, hide ? "hidden" : "shown", t->aimMoved);
+                t->aimHide = hide;
+            } else { if (t->aimOn && t->aimHide) Log("fp: aim ended, equipment at bone texture %d,%d stayed hidden (moved %.0f)", idx % 1024, idx / 1024, t->aimMoved); t->aimOn = false; t->aimHide = false; }
         }
         if (t->idx && t->owned && nEq < 16) eq[nEq++] = { idx, now, t->head, t->aimHide };
     }
