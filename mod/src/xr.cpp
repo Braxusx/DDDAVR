@@ -351,6 +351,13 @@ static WORD PadMask(const wchar_t* t) {   // "RB+B" -> XInput button bits; unkno
         w[n] = 0; if (n) for (auto& e : k) if (!wcscmp(w, e.n)) m |= e.m; n = 0; if (!*c) break; }
     return m;
 }
+// build 144: the first-person eye can be moved within the head (Insert menu): right, up, forward in cm, saved as FpEyeRight / FpEyeUp /
+// FpEyeForward in [VR]. 0 0 0 is the eye point the mod always used (9 cm above and 8 cm in front of the head joint).
+static float g_fpAdj[3]; static bool g_fpAdjRead;
+static void FpAdjRead() { if (g_fpAdjRead || !g_iniPath[0]) return; g_fpAdjRead = true; static const wchar_t* k[3] = { L"FpEyeRight", L"FpEyeUp", L"FpEyeForward" };
+    for (int i = 0; i < 3; i++) { wchar_t u[32]; GetPrivateProfileStringW(L"VR", k[i], L"0", u, 32, g_iniPath); float v = (float)_wtof(u); if (v < -20) v = -20; if (v > 20) v = 20; g_fpAdj[i] = v; }
+    Log("xr: first-person eye adjust right %.1f, up %.1f, forward %.1f cm", g_fpAdj[0], g_fpAdj[1], g_fpAdj[2]); }
+void FpEyeAdjust(float* o) { FpAdjRead(); memcpy(o, g_fpAdj, 12); }
 void SetFpEye(const float* target, bool valid) { if (valid) memcpy(g_fpEye, target, 12); g_fpEyeValid = valid; }
 bool FirstPerson() { return g_fp != 0; }
 bool FpLookDir(float* fx, float* fz) { if (!g_fpLookOk || !g_fpActive) return false; *fx = g_fpLook[0]; *fz = g_fpLook[1]; return true; }
@@ -1018,24 +1025,37 @@ static void OnPresentLocked(IDirect3DDevice9* dev) {
         static bool homep; bool home = (GetAsyncKeyState(VK_HOME) & 0x8000) != 0;   // DLSS on / off (build 075 on Insert; Home since build 132)
         if (home && !homep) ddlss::Toggle();
         homep = home;
-        {   // build 132: in-game world scale menu. Insert opens / closes it; Left / Right change the size in steps of 0.05 (0.50 .. 2.00,
-            // the launcher's scale: WorldScale = 100 / size); it applies at once and is written to ddda_vr.ini when the menu closes.
-            static bool insp, open, lp, rp; static double rep; static float size0;
+        {   // build 132: in-game menu. Insert opens / closes it; Left / Right change the value; it applies at once and is written to
+            // ddda_vr.ini when the menu closes. Build 144: Up / Down pick the setting - world scale (steps of 0.05, 0.50 .. 2.00, the
+            // launcher's scale: WorldScale = 100 / size) and the first-person eye: left / right, up / down, forward / back (0.5 cm steps, +-20).
+            static bool insp, open, lp, rp, up0, dn0; static double rep; static float size0, adj0[3]; static int sel;
+            FpAdjRead();
             const bool ins = (GetAsyncKeyState(VK_INSERT) & 0x8000) != 0;
-            auto show = [&]() { wchar_t l1[64]; swprintf(l1, 64, L"World scale   %.2f", 100.0f / g_scale); ShowMenu(l1, L"Left / Right arrows: smaller / larger      Insert: close"); };
+            auto show = [&]() { wchar_t l1[64];
+                if (sel == 0) swprintf(l1, 64, L"World scale   %.2f", 100.0f / g_scale);
+                else if (sel == 1) swprintf(l1, 64, L"1st person eye   right %+.1f cm", g_fpAdj[0]);
+                else if (sel == 2) swprintf(l1, 64, L"1st person eye   up %+.1f cm", g_fpAdj[1]);
+                else swprintf(l1, 64, L"1st person eye   forward %+.1f cm", g_fpAdj[2]);
+                ShowMenu(l1, L"Up / Down: setting    Left / Right: change    Insert: close"); };
             if (ins && !insp) { open = !open;
-                if (open) { size0 = 100.0f / g_scale; show(); Log("xr: world scale menu opened (%.2f)", size0); }
-                else { HideMenu(); const float sz = 100.0f / g_scale;
-                    if (fabsf(sz - size0) > 0.001f && g_iniPath[0]) { wchar_t v[32]; swprintf(v, 32, L"%.2f", g_scale); WritePrivateProfileStringW(L"VR", L"WorldScale", v, g_iniPath);
-                        wchar_t m[64]; swprintf(m, 64, L"World scale %.2f saved", sz); ShowMessage(m, 2.0); }
-                    Log("xr: world scale menu closed (%.2f, WorldScale %.2f)", sz, g_scale); } }
+                if (open) { size0 = 100.0f / g_scale; memcpy(adj0, g_fpAdj, 12); show(); Log("xr: menu opened (scale %.2f, eye %.1f %.1f %.1f)", size0, g_fpAdj[0], g_fpAdj[1], g_fpAdj[2]); }
+                else { HideMenu(); const float sz = 100.0f / g_scale; bool saved = false;
+                    if (fabsf(sz - size0) > 0.001f && g_iniPath[0]) { wchar_t v[32]; swprintf(v, 32, L"%.2f", g_scale); WritePrivateProfileStringW(L"VR", L"WorldScale", v, g_iniPath); saved = true; }
+                    static const wchar_t* k[3] = { L"FpEyeRight", L"FpEyeUp", L"FpEyeForward" };
+                    for (int i = 0; i < 3; i++) if (fabsf(g_fpAdj[i] - adj0[i]) > 0.001f && g_iniPath[0]) { wchar_t v[32]; swprintf(v, 32, L"%.1f", g_fpAdj[i]); WritePrivateProfileStringW(L"VR", k[i], v, g_iniPath); saved = true; }
+                    if (saved) ShowMessage(L"Settings saved", 2.0);
+                    Log("xr: menu closed (scale %.2f, WorldScale %.2f, eye right %.1f up %.1f forward %.1f cm)", sz, g_scale, g_fpAdj[0], g_fpAdj[1], g_fpAdj[2]); } }
             insp = ins;
             if (open) {
+                const bool u = (GetAsyncKeyState(VK_UP) & 0x8000) != 0, dn = (GetAsyncKeyState(VK_DOWN) & 0x8000) != 0;
+                if (u && !up0) { sel = (sel + 3) % 4; show(); } if (dn && !dn0) { sel = (sel + 1) % 4; show(); }
+                up0 = u; dn0 = dn;
                 const bool l = (GetAsyncKeyState(VK_LEFT) & 0x8000) != 0, r = (GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0; int dir = 0;
                 if (l && !lp) { dir = -1; rep = now + 400; } else if (r && !rp) { dir = 1; rep = now + 400; }
                 else if ((l || r) && now >= rep) { dir = l ? -1 : 1; rep = now + 120; }   // held: repeats
                 lp = l; rp = r;
-                if (dir) { float sz = 100.0f / g_scale; sz = floorf(sz * 20.0f + 0.5f) / 20.0f + dir * 0.05f; if (sz < 0.5f) sz = 0.5f; if (sz > 2.0f) sz = 2.0f; g_scale = 100.0f / sz; show(); }
+                if (dir && sel == 0) { float sz = 100.0f / g_scale; sz = floorf(sz * 20.0f + 0.5f) / 20.0f + dir * 0.05f; if (sz < 0.5f) sz = 0.5f; if (sz > 2.0f) sz = 2.0f; g_scale = 100.0f / sz; show(); }
+                else if (dir) { float& a = g_fpAdj[sel - 1]; a = floorf(a * 2.0f + 0.5f) / 2.0f + dir * 0.5f; if (a < -20) a = -20; if (a > 20) a = 20; show(); }
             }
         }
         static bool f2p; bool f2 = (GetAsyncKeyState(VK_F4) & 0x8000) != 0 && !(GetAsyncKeyState(VK_MENU) & 0x8000) && !(GetAsyncKeyState(VK_CONTROL) & 0x8000);   // build 139: F4 (F1-F3 are the game's pawn orders; was F2)   // build 108: first person on / off
