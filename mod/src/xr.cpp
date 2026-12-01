@@ -358,7 +358,7 @@ static WORD PadMask(const wchar_t* t) {   // "RB+B" -> XInput button bits; unkno
 // FpEyeForward in [VR] (build 145: FpEyeSide / FpEyeHeight - 144 had the two swapped, its saved values are not reused). 0 0 0 is the eye point the mod always used (9 cm above and 8 cm in front of the head joint).
 static float g_fpAdj[3]; static bool g_fpAdjRead;
 // build 148: the VR menu's first-person settings (read once from ddda_vr.ini, changed by the menu, written when it closes)
-static int g_hcSize = 3, g_hcDepth = 24, g_turnBody = 1, g_hideBack = 1, g_aimBody = 1; static float g_smooth = 0.30f;
+static int g_hcSize = 3, g_hcDepth = 24, g_turnBody = 1, g_hideBack = 1, g_aimBody = 2; static float g_smooth = 0.30f;
 static const float kHcSize[5][2] = { { 13, 17 }, { 18, 22 }, { 23, 26 }, { 28, 30 }, { 35, 35 } };   // half width, reach in front of the head joint (cm)
 static void FpAdjRead() { if (g_fpAdjRead || !g_iniPath[0]) return; g_fpAdjRead = true; static const wchar_t* k[3] = { L"FpEyeSide", L"FpEyeHeight", L"FpEyeForward" };
     for (int i = 0; i < 3; i++) { wchar_t u[32]; GetPrivateProfileStringW(L"VR", k[i], L"0", u, 32, g_iniPath); float v = (float)_wtof(u); if (v < -20) v = -20; if (v > 20) v = 20; g_fpAdj[i] = v; }
@@ -366,7 +366,7 @@ static void FpAdjRead() { if (g_fpAdjRead || !g_iniPath[0]) return; g_fpAdjRead 
     g_hcDepth = GetPrivateProfileIntW(L"VR", L"FpHeadCutDepth", 24, g_iniPath); if (g_hcDepth < 0) g_hcDepth = 0; if (g_hcDepth > 40) g_hcDepth = 40;
     g_turnBody = GetPrivateProfileIntW(L"VR", L"FpTurnBody", 1, g_iniPath) ? 1 : 0;
     g_hideBack = GetPrivateProfileIntW(L"VR", L"FpHideBack", 1, g_iniPath) ? 1 : 0;
-    g_aimBody = GetPrivateProfileIntW(L"VR", L"FpAimBody", 1, g_iniPath); if (g_aimBody < 0 || g_aimBody > 2) g_aimBody = 1;
+    g_aimBody = GetPrivateProfileIntW(L"VR", L"FpAimBody", 2, g_iniPath); if (g_aimBody < 0 || g_aimBody > 2) g_aimBody = 2;
     { wchar_t u[32]; GetPrivateProfileStringW(L"VR", L"FpSmooth", L"0.30", u, 32, g_iniPath); g_smooth = (float)_wtof(u); if (g_smooth < 0) g_smooth = 0; if (g_smooth > 1) g_smooth = 1; }
     Log("xr: first-person eye adjust right %.1f, up %.1f, forward %.1f cm; head cut size %d, %d cm below the head; turn body %d, smoothing %.2f s, hide carried weapons %d",
         g_fpAdj[0], g_fpAdj[1], g_fpAdj[2], g_hcSize, g_hcDepth, g_turnBody, g_smooth, g_hideBack); }

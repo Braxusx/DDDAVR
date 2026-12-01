@@ -1002,6 +1002,8 @@ static int FpClipPre(IDirect3DDevice9* d) {
     float J[3], U[3], F[3];
     if (!player) {
         // build 119: equipment carried by the player is not drawn behind the chest's back plane - hidden on the back, shown in the hands
+        // build 150: not while aiming - the bow is held across the body and its back half was cut by this plane
+        if (dxr::GameViewZoomed()) return rc;
         if (!dxr::FpHideBackOn() || !g_fpQok || !FpHeadFrame(pb[15], J, U, F)) return rc;
         const float* C = pb[13]; float cf[3] = { C[2], C[6], C[10] }; const float cl = sqrtf(cf[0] * cf[0] + cf[1] * cf[1] + cf[2] * cf[2]);   // chest forward
         if (cl > 20) { cf[0] /= cl; cf[1] /= cl; cf[2] /= cl; } else memcpy(cf, F, 12);
