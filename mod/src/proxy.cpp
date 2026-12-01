@@ -760,15 +760,19 @@ static const float kFpEyeFwd = 8.0f;   // eyes from the head joint, game units
 // sideways and U x F moved it up and down, so the menu's side goes along U and its height along U x F.
 static void FpEyePoint(const float* J, const float* U, const float* F, float* e) {
     float a[3]; dxr::FpEyeAdjust(a);
-    const float R[3] = { U[1] * F[2] - U[2] * F[1], U[2] * F[0] - U[0] * F[2], U[0] * F[1] - U[1] * F[0] };
-    // build 146: U is the head's side axis (right), not its up - so kFpEyeUp put the eye 9 cm to the right ("camera shifted to the
-    // right"). The eye now sits on the head's middle line at the joint's height as before; up / down goes along R.
-    for (int i = 0; i < 3; i++) e[i] = J[i] + U[i] * a[0] + F[i] * (kFpEyeFwd + a[2]) + R[i] * a[1];
+    // build 157: U is the head's up (FpHeadFrame picks it), Rt = F x U its right
+    const float Rt[3] = { F[1] * U[2] - F[2] * U[1], F[2] * U[0] - F[0] * U[2], F[0] * U[1] - F[1] * U[0] };
+    for (int i = 0; i < 3; i++) e[i] = J[i] + Rt[i] * a[0] + F[i] * (kFpEyeFwd + a[2]) + U[i] * a[1];
 }
 static bool FpHeadFrame(const float* S, float* J, float* U, float* F) {   // S = 3 rows of 4: world = A q + T
     const float cy = sqrtf(S[1] * S[1] + S[5] * S[5] + S[9] * S[9]), cz = sqrtf(S[2] * S[2] + S[6] * S[6] + S[10] * S[10]);
     if (!(cy > 20) || !(cz > 20) || cy > 5000 || cz > 5000) return false;
-    for (int i = 0; i < 3; i++) { J[i] = S[i * 4] * g_fpQj[0] + S[i * 4 + 1] * g_fpQj[1] + S[i * 4 + 2] * g_fpQj[2] + S[i * 4 + 3]; U[i] = S[i * 4 + 1] / cy; F[i] = S[i * 4 + 2] / cz; }
+    // build 157: which of the head bone's first two axes points up differs between characters (the default male: the second; the
+    // user's own character: the first - 146 had swapped them for everyone). The one nearer the world's vertical is the up, made to point up.
+    const float cx = sqrtf(S[0] * S[0] + S[4] * S[4] + S[8] * S[8]);
+    const int ua = (cx > 20 && fabsf(S[4]) / cx > fabsf(S[5]) / cy) ? 0 : 1; const float ul = ua ? cy : cx; const float sg = S[4 + ua] >= 0 ? 1.0f : -1.0f;
+    { static int lastUa = -1; if (ua != lastUa) { lastUa = ua; Log("fp: head bone axis %d is up for this character", ua); } }
+    for (int i = 0; i < 3; i++) { J[i] = S[i * 4] * g_fpQj[0] + S[i * 4 + 1] * g_fpQj[1] + S[i * 4 + 2] * g_fpQj[2] + S[i * 4 + 3]; U[i] = sg * S[i * 4 + ua] / ul; F[i] = S[i * 4 + 2] / cz; }
     return true;
 }
 static const FpVsInfo* FpVs(IDirect3DVertexShader9* vs) {
@@ -938,10 +942,8 @@ static int FpClipPre(IDirect3DDevice9* d) {
         // build 129: only a box around the head is left out. Pass A: everything below the neck. Then, above the neck: what is to the
         // right of the head, to its left, and in front of the face (FpClipMore). 116-128 dropped everything above the neck that was
         // not 24 cm in front of the face, which cut a raised bow arm into a floating hand.
-        // build 146: the box was built with U as the head's up and U x F as its side - in fact U is the side and U x F the up (found with
-        // the eye menu), so the box lay on its side: one half of the head, face and hair was never cut.
-        float X[3] = { U[1] * F[2] - U[2] * F[1], U[2] * F[0] - U[0] * F[2], U[0] * F[1] - U[1] * F[0] };
-        { const float t[3] = { U[0], U[1], U[2] }; memcpy(U, X, 12); memcpy(X, t, 12); }   // U = up, X = side
+        // build 157: U is the head's up (chosen in FpHeadFrame for each character), X its side
+        const float X[3] = { U[1] * F[2] - U[2] * F[1], U[2] * F[0] - U[0] * F[2], U[0] * F[1] - U[1] * F[0] };
         // build 148: the size and depth are the menu's (Hidden head and hair area)
         float hw, hf, hd; dxr::FpHeadCut(&hw, &hf, &hd);
         const float Pn[3] = { J[0] - U[0] * hd, J[1] - U[1] * hd, J[2] - U[2] * hd };
