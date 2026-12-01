@@ -722,13 +722,15 @@ static void FpTurnSkeletons(float* tex, int rows, int ti) {
     }
     sp.ready = true; g_snapNew = &sp;
 }
-static const float kFpEyeUp = 9.0f, kFpEyeFwd = 8.0f;   // eyes from the head joint, game units
+static const float kFpEyeUp = 9.0f, kFpEyeFwd = 8.0f; static volatile bool g_fpBoxOld;   // eyes from the head joint, game units
 // build 144: the eye point in the head, with the menu's adjustment. Build 145: in testing the head bone's second axis (U) moved the eye
 // sideways and U x F moved it up and down, so the menu's side goes along U and its height along U x F.
 static void FpEyePoint(const float* J, const float* U, const float* F, float* e) {
     float a[3]; dxr::FpEyeAdjust(a);
     const float R[3] = { U[1] * F[2] - U[2] * F[1], U[2] * F[0] - U[0] * F[2], U[0] * F[1] - U[1] * F[0] };
-    for (int i = 0; i < 3; i++) e[i] = J[i] + U[i] * (kFpEyeUp + a[0]) + F[i] * (kFpEyeFwd + a[2]) + R[i] * a[1];
+    // build 146: U is the head's side axis (right), not its up - so kFpEyeUp put the eye 9 cm to the right ("camera shifted to the
+    // right"). The eye now sits on the head's middle line at the joint's height as before; up / down goes along R.
+    for (int i = 0; i < 3; i++) e[i] = J[i] + U[i] * a[0] + F[i] * (kFpEyeFwd + a[2]) + R[i] * a[1];
 }
 static bool FpHeadFrame(const float* S, float* J, float* U, float* F) {   // S = 3 rows of 4: world = A q + T
     const float cy = sqrtf(S[1] * S[1] + S[5] * S[5] + S[9] * S[9]), cz = sqrtf(S[2] * S[2] + S[6] * S[6] + S[10] * S[10]);
@@ -951,7 +953,7 @@ static int FpClipPre(IDirect3DDevice9* d) {
     const int tx = (int)(sk[1] * 1024.0f + 0.5f), ty = (int)(sk[2] * 64.0f + 0.5f);
     if (tx < 0 || tx > 1021 || ty < 0 || ty > 15) return 0;
     const int idx = ty * 1024 + tx; g_slotSeen[idx] = (uint16_t)g_camSeq;
-    const Snap* S = nullptr;
+    const Snap* S = nullptr; bool skinnedDraw = false;
     {   // build 128: the snapshot made from the very texture this draw has bound - camera, world and body from one frame
         IDirect3DBaseTexture9* bt = nullptr;
         if (SUCCEEDED(d->GetTexture(D3DVERTEXTEXTURESAMPLER0 + v->samp, &bt)) && bt) {
@@ -972,6 +974,7 @@ static int FpClipPre(IDirect3DDevice9* d) {
             skinned = dc[f].skinned; vd->Release();
         }
         if (idx == 0) { if (skinned) InterlockedIncrement(&g_dgDeclYes); else InterlockedIncrement(&g_dgDeclNo); }
+        skinnedDraw = skinned;
         if (!skinned && g_declCheck) return 0;
     }
     const bool player = idx == 0; bool mine = player, onHead = false; for (int i = 0; i < S->nEq && !mine; i++) if (S->eq[i] == idx) { mine = true; onHead = S->eqHead[i]; }
@@ -980,8 +983,8 @@ static int FpClipPre(IDirect3DDevice9* d) {
     if (v->shadow) return rc;
     if (player) {   // build 145: the player's meshes in the eyes; Ctrl+F11 hides one of them
         int k = -1; for (int i2 = 0; i2 < g_fpMeshN; i2++) if (g_fpMesh[i2].nv == g_dipNV && g_fpMesh[i2].pc == g_dipPC) { k = i2; break; }
-        if (k < 0 && g_fpMeshN < 64 && g_dipPC) { k = g_fpMeshN++; g_fpMesh[k] = { g_dipNV, g_dipPC }; FpMeshBones(d, k); }
-        if (k >= 0 && g_fpHideMesh == k + 1) {
+        if (k < 0 && g_fpMeshN < 64 && g_dipPC && skinnedDraw) { k = g_fpMeshN++; g_fpMesh[k] = { g_dipNV, g_dipPC }; FpMeshBones(d, k); }
+        if (false && k >= 0 && g_fpHideMesh == k + 1) {
             static const float none[4] = { 0, 0, 0, -1 };
             d->SetClipPlane(0, none); FpSetRS(d, D3DRS_CLIPPLANEENABLE, D3DCLIPPLANE0); return rc | 1;
         }
@@ -1009,7 +1012,10 @@ static int FpClipPre(IDirect3DDevice9* d) {
         // build 129: only a box around the head is left out. Pass A: everything below the neck. Then, above the neck: what is to the
         // right of the head, to its left, and in front of the face (FpClipMore). 116-128 dropped everything above the neck that was
         // not 24 cm in front of the face, which cut a raised bow arm into a floating hand.
-        const float X[3] = { U[1] * F[2] - U[2] * F[1], U[2] * F[0] - U[0] * F[2], U[0] * F[1] - U[1] * F[0] };   // the head's side axis
+        // build 146: the box was built with U as the head's up and U x F as its side - in fact U is the side and U x F the up (found with
+        // the eye menu), so the box lay on its side: one half of the head, face and hair was never cut. Ctrl+F11 (test) brings back the old box.
+        float X[3] = { U[1] * F[2] - U[2] * F[1], U[2] * F[0] - U[0] * F[2], U[0] * F[1] - U[1] * F[0] };
+        if (!g_fpBoxOld) { const float t[3] = { U[0], U[1], U[2] }; memcpy(U, X, 12); memcpy(X, t, 12); }   // U = up, X = side
         const float Pn[3] = { J[0] - U[0] * 4.0f, J[1] - U[1] * 4.0f, J[2] - U[2] * 4.0f };
         const float un = U[0] * Pn[0] + U[1] * Pn[1] + U[2] * Pn[2], xj = X[0] * J[0] + X[1] * J[1] + X[2] * J[2], fj = F[0] * J[0] + F[1] * J[1] + F[2] * J[2];
         const float hw = 13.0f, hf = 17.0f;   // half width of the box, and how far it reaches in front of the head joint
@@ -2095,9 +2101,7 @@ static void FullRectTick() {
     static bool prev10; bool k10 = g_devKeys && ctrl && (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
     static bool prev9; bool k9 = g_devKeys && !ctrl && (GetAsyncKeyState(VK_F9) & 0x8000) != 0;   // build 031: UI hide test (tiny dot)
     {   static bool prevH; const bool kh = ctrl && (GetAsyncKeyState(VK_F11) & 0x8000) != 0;   // build 142 test, not behind DevKeys
-        if (kh && !prevH) { const int nM = g_fpMeshN; int h = g_fpHideMesh + 1; if (h > nM) h = 0; g_fpHideMesh = h;
-            wchar_t m[64]; if (h) swprintf(m, 64, L"Mesh %d of %d hidden (%u triangles)", h, nM, g_fpMesh[h - 1].pc); else wcscpy(m, L"Mesh test off");
-            dxr::ShowMessage(m, 3.0); Log("fp: mesh test (Ctrl+F11): %d of %d hidden", h, nM); }
+        if (kh && !prevH) { g_fpBoxOld = !g_fpBoxOld; dxr::ShowMessage(g_fpBoxOld ? L"Head cut: old (0.8.5)" : L"Head cut: new", 3.0); Log("fp: head cut test (Ctrl+F11): %s", g_fpBoxOld ? "old box (0.8.5)" : "new box"); }
         prevH = kh; }
     if (k9 && !prev9) { static const char* nm[] = { "off", "hide depth-tested UI (world markers)", "hide world-anchored UI (c4.z)" }; g_uiHideMode = (g_uiHideMode + 1) % 3; Log("ui hide test (F9): %d = %s", g_uiHideMode, nm[g_uiHideMode]); }
     prev9 = k9;
