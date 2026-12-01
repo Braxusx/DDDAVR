@@ -579,7 +579,7 @@ struct TexBones { IDirect3DTexture9* t; float b[16][12]; long seq; }; static Tex
 // bones and those of the equipment models sitting on the player are turned about the vertical axis through the character's
 // position, by the angle between the skeleton's heading and the head's look direction. Nothing in the game's own objects changes.
 static uint16_t g_slotSeen[16 * 1024];   // per first texel of a skeleton: the camera frame it was last drawn with
-struct EqSlot { int idx; long seq; }; static EqSlot g_eqSlot[16]; static float g_plBone0Raw[12]; static int g_fpTurn = -1;
+struct EqSlot { int idx; long seq; bool head; }; static EqSlot g_eqSlot[16]; static float g_plBone0Raw[12]; static int g_fpTurn = -1;
 // what was written, bone by bone, and what the game had there: a bone the game has not rewritten since is put back before
 // anything else (the game does not rewrite every bone every frame; 121 turned those again and again, and turned stale ones for good)
 struct TurnRec { int idx, n; float raw[96][12], wr[96][12]; }; static TurnRec g_turnRecT[4][17]; static TurnRec* g_turnRec = g_turnRecT[0]; static bool g_turnDirtyT[4]; volatile bool g_fpTurnDirty;
@@ -587,14 +587,14 @@ struct TurnRec { int idx, n; float raw[96][12], wr[96][12]; }; static TurnRec g_
 // texture; how old the bound bone texture was at the player's draws; and whether it changed between the left and right replay
 static volatile long g_dgStalePl, g_dgStaleEq, g_dgUnlock, g_dgDepth[6], g_dgEyeMis, g_dgNoTex, g_dgFrames; static void* g_dgTexSeen[6]; static int g_dgTexN; static char g_dgOrder[64]; static int g_dgOrderN;
 struct ChrT { float x, y, z; }; static ChrT g_chrT[32]; static volatile int g_chrN;   // other characters' bone-0 places (scale 200+)
-struct Snap { float tex[16][1024][4]; int rows; long seq; int nEq; int eq[16]; volatile bool ready; IDirect3DTexture9* owner; };
+struct Snap { float tex[16][1024][4]; int rows; long seq; int nEq; int eq[16]; bool eqHead[16]; volatile bool ready; IDirect3DTexture9* owner; };
 static IDirect3DTexture9* g_btCur; static Snap g_snap[6]; static Snap* volatile g_snapNew;
 // build 124: whose equipment. A worn or carried piece is driven by one of the player's joints, so one of its first bones stays in a
 // fixed relation to one of the player's bones (inverse(player bone) x piece bone is constant) while the player moves; nothing of
 // another character can do that. A piece is the player's once that has held over 60 units of the player's own movement; it is
 // re-tested when the relation breaks (drawn, sheathed) and dropped after 150 units of movement without one, or 170 away.
 // (123 went by a steady distance, which simulated or swinging pieces fail - they stayed unturned beside the turned body.)
-struct Trk { int idx; bool owned, refOk; int nb, frames; uint64_t alive[4]; float ref[4][48][12]; float path, bad, refRoot[3], refPsi, refT[48][3]; int away; long seq; };
+struct Trk { int idx; bool owned, refOk, head; float sc; int nb, frames; uint64_t alive[4]; float ref[4][48][12]; float path, bad, refRoot[3], refPsi, refT[48][3]; int away; long seq; };
 // relations seen on pieces that were the player's (piece bone, player bone, the constant): a piece showing one again is the player's
 // at once - a sheathed bow is back without the player having to walk first
 struct RelMem { int pb, b; float C[12]; }; static RelMem g_relMem[48]; static int g_relN, g_relNext;
@@ -608,6 +608,9 @@ static void FpTurnSkeletons(float* tex, int rows, int ti) {
         float dp = psi - g_trkPsi; while (dp > 3.14159265f) dp -= 6.2831853f; while (dp < -3.14159265f) dp += 6.2831853f; step += 60.0f * fabsf(dp); }
     memcpy(g_trkRoot, g_fpRoot, 12); g_trkPsi = psi; g_trkInit = true; g_turnPath += step;
     const float px = tex[3], py = tex[7], pz = tex[11];
+    // build 141: hair, beards and helmets are models of their own, skinned at character scale (200+), so the "small skeleton" rule
+    // never looked at them: they were neither cut nor turned. Such a skeleton is a candidate when its first bone lies near the head.
+    float hJ[3] = { px, py + 160.0f, pz }; { float U0[3], F0[3]; FpHeadFrame(tex + 15 * 12, hJ, U0, F0); }
     float inv[48][9]; bool invOk[48];   // the player's bones, inverted (linear part)
     for (int b = 0; b < 48; b++) { const float* S = tex + b * 12;
         const float m00 = S[0], m01 = S[1], m02 = S[2], m10 = S[4], m11 = S[5], m12 = S[6], m20 = S[8], m21 = S[9], m22 = S[10];
@@ -621,13 +624,20 @@ static void FpTurnSkeletons(float* tex, int rows, int ti) {
     for (int idx = 3; idx + 3 <= lim; idx += 3) {
         if ((uint16_t)((uint16_t)now - g_slotSeen[idx]) >= 4) continue;
         const float* S = tex + idx * 4; const float sc = sqrtf(S[0] * S[0] + S[4] * S[4] + S[8] * S[8]);
-        if (!(sc > 1.0f && sc < 200.0f)) continue;
+        bool big = false;
+        if (!(sc > 1.0f && sc < 200.0f)) {
+            if (!(sc >= 200.0f && sc < 2000.0f)) continue;
+            const float hx = S[3] - hJ[0], hy = S[7] - hJ[1], hz = S[11] - hJ[2];
+            if (hx * hx + hy * hy + hz * hz > 150.0f * 150.0f) continue;   // (bone-0 places carry a packing offset of up to ~100)
+            big = true;
+        }
         const float dx = S[3] - px, dy = S[7] - py, dz = S[11] - pz; const float hd = sqrtf(dx * dx + dz * dz);
         // build 129: reach by horizontal distance and height (a bow on the back has its reference point 2 m up - 128's 170-unit
         // sphere never even considered it)
         const bool nearP = hd < 220.0f && dy > -80.0f && dy < 330.0f; const float len = (hd < 300.0f && dy > -150.0f && dy < 400.0f) ? 0.0f : 1000.0f;
         Trk* t = nullptr; Trk* fr = nullptr; for (int i = 0; i < 20; i++) { if (g_trk[i].idx == idx) { t = &g_trk[i]; break; } if (!g_trk[i].idx && !fr) fr = &g_trk[i]; }
-        if (!t) { if (!nearP || !fr) continue; t = fr; t->idx = idx; t->owned = false; t->refOk = false; t->path = t->bad = 0; t->away = 0;
+        if (!t) { if (!nearP || !fr) continue; t = fr; t->idx = idx; t->owned = false; t->refOk = false; t->head = false; t->sc = sc; t->path = t->bad = 0; t->away = 0;
+            if (big) Log("fp: character-scale skeleton at bone texture %d,%d near the player's head (scale %.0f) - testing whether it is worn", idx % 1024, idx / 1024, sc);
             // build 130: the piece's own first bone only. Models can have a single joint (three texels), so "the next three bones" were
             // other models' - one of the player's one-joint pieces sitting right after the pawn's staff made the staff "the player's".
             int nb = 1; t->nb = nb; }
@@ -644,7 +654,7 @@ static void FpTurnSkeletons(float* tex, int rows, int ti) {
                 float* R = t->ref[pb][b];
                 if (!t->owned) for (int m2 = 0; m2 < g_relN; m2++) { const RelMem& rm = g_relMem[m2]; if (rm.pb != pb || rm.b != b) continue;
                     bool eqv = true; for (int e2 = 0; e2 < 12 && eqv; e2++) eqv = fabsf(C[e2] - rm.C[e2]) < ((e2 & 3) == 3 ? 0.012f : 0.005f);
-                    if (eqv) { t->owned = true; t->bad = 0; Log("fp: equipment at bone texture %d,%d is the player's (a relation seen before)", idx % 1024, idx / 1024); break; } }
+                    if (eqv) { t->owned = true; t->bad = 0; t->head = b == 14 || b == 15; Log("fp: equipment at bone texture %d,%d is the player's (a relation seen before, player bone %d%s)", idx % 1024, idx / 1024, b, t->head ? " - worn on the head, hidden in the eyes" : ""); break; } }
                 if (!t->refOk) { memcpy(R, C, 48); continue; }
                 bool same = true; for (int e2 = 0; e2 < 12 && same; e2++) same = fabsf(C[e2] - R[e2]) < ((e2 & 3) == 3 ? 0.012f : 0.005f);
                 if (!same) al &= ~(1ull << b);
@@ -663,16 +673,20 @@ static void FpTurnSkeletons(float* tex, int rows, int ti) {
             if (t->bad == 0 || !t->owned) for (int pb = 0; pb < t->nb; pb++) { if (!t->alive[pb]) continue; int b = 0; while (!((t->alive[pb] >> b) & 1)) b++;   // remember this relation
                 bool known = false; for (int m2 = 0; m2 < g_relN && !known; m2++) known = g_relMem[m2].pb == pb && g_relMem[m2].b == b && fabsf(g_relMem[m2].C[3] - t->ref[pb][b][3]) < 0.012f && fabsf(g_relMem[m2].C[0] - t->ref[pb][b][0]) < 0.005f && fabsf(g_relMem[m2].C[5] - t->ref[pb][b][5]) < 0.005f && fabsf(g_relMem[m2].C[7] - t->ref[pb][b][7]) < 0.012f && fabsf(g_relMem[m2].C[11] - t->ref[pb][b][11]) < 0.012f;
                 if (!known) { RelMem& rm = g_relMem[g_relNext]; g_relNext = (g_relNext + 1) % 48; if (g_relN < 48) g_relN++; rm.pb = pb; rm.b = b; memcpy(rm.C, t->ref[pb][b], 48); }
-                break; } if (!t->owned) Log("fp: equipment at bone texture %d,%d is the player's (rigid to player bone %d, which moved %.0f units; scale %.0f, %.0f away, %.0f up)", idx % 1024, idx / 1024, (int)t->refPsi, t->path, sc, hd, dy); t->owned = true; t->bad = 0; } }
+                break; }
+            {   const uint64_t a0 = t->alive[0]; const bool hd2 = ((a0 >> 15) & 1) || ((a0 >> 14) & 1);
+                if (!t->owned) Log("fp: equipment at bone texture %d,%d is the player's (rigid to player bone %d, which moved %.0f units; scale %.0f, %.0f away, %.0f up; bones %08llx%s)", idx % 1024, idx / 1024, (int)t->refPsi, t->path, sc, hd, dy, (unsigned long long)a0, hd2 ? " - worn on the head, hidden in the eyes" : "");
+                t->head = hd2; }
+            t->owned = true; t->bad = 0; } }
         else { t->bad += step < 12.0f ? step : 12.0f; t->refOk = false; t->path = 0;   // relation broken: start again from this frame
             if (t->owned && t->bad > 150.0f) { t->owned = false; Log("fp: equipment at bone texture %d,%d no longer follows the player", idx % 1024, idx / 1024); } }
-        if (t->idx && t->owned && nEq < 16) eq[nEq++] = { idx, now };
+        if (t->idx && t->owned && nEq < 16) eq[nEq++] = { idx, now, t->head };
     }
-    for (int i = 0; i < 16; i++) g_eqSlot[i] = i < nEq ? eq[i] : EqSlot{ 0, 0 };
+    for (int i = 0; i < 16; i++) g_eqSlot[i] = i < nEq ? eq[i] : EqSlot{ 0, 0, false };
     // build 126: the game's texture is left alone. The frame's bones (first 16 rows) are copied to a snapshot, the player's and the
     // player's equipment's bones are turned in that copy, and the render thread draws the player from it (see FpBindPlayerTex).
     static int which; Snap& sp = g_snap[which = (which + 1) % 6]; sp.ready = false;
-    const int rws = rows < 16 ? rows : 16; memcpy(sp.tex, tex, (size_t)rws * 16384); sp.rows = rws; sp.seq = now; sp.owner = g_btCur; sp.nEq = nEq; for (int i = 0; i < nEq; i++) sp.eq[i] = eq[i].idx;
+    const int rws = rows < 16 ? rows : 16; memcpy(sp.tex, tex, (size_t)rws * 16384); sp.rows = rws; sp.seq = now; sp.owner = g_btCur; sp.nEq = nEq; for (int i = 0; i < nEq; i++) { sp.eq[i] = eq[i].idx; sp.eqHead[i] = eq[i].head; }
     float* st = (float*)sp.tex;
     float lx, lz;
     if (g_fpTurn && g_turnPath >= 60.0f && dxr::FpLookDir(&lx, &lz)) {
@@ -774,7 +788,7 @@ static void BtUnlock(IDirect3DTexture9* t) {
 }
 // build 111: first person - the player's own skinned meshes (skeleton slot 0,0 of the bone texture; not the shadow passes) are
 // drawn with a clip plane that removes everything within FpHide of the eye plane: the head goes, the body stays when looking down
-volatile bool g_fpHideOnX; static volatile bool& g_fpHideOn = g_fpHideOnX; static volatile long g_fpClipped, g_fpClippedEq;
+volatile bool g_fpHideOnX; static volatile bool& g_fpHideOn = g_fpHideOnX; static volatile long g_fpClipped, g_fpClippedEq, g_fpClippedHead;
 static HRESULT FpSetRS(IDirect3DDevice9* d, D3DRENDERSTATETYPE st, DWORD v);
 static float g_fpPlB[2][4], g_fpPl[6][4]; static volatile bool g_fpNoCuts;   // F4 (test aid): no head cut, no gear hiding, no own bone texture
 extern IDirect3DTexture9* g_fpA2X; extern volatile long g_fpA2SeqX;
@@ -849,10 +863,15 @@ static int FpClipPre(IDirect3DDevice9* d) {
         if (idx == 0) { if (skinned) InterlockedIncrement(&g_dgDeclYes); else InterlockedIncrement(&g_dgDeclNo); }
         if (!skinned && g_declCheck) return 0;
     }
-    const bool player = idx == 0; bool mine = player; for (int i = 0; i < S->nEq && !mine; i++) mine = S->eq[i] == idx;
+    const bool player = idx == 0; bool mine = player, onHead = false; for (int i = 0; i < S->nEq && !mine; i++) if (S->eq[i] == idx) { mine = true; onHead = S->eqHead[i]; }
     if (!mine) return 0;
     int rc = FpBindPlayerTex(d, v->samp, S) ? 4 : 0;
     if (v->shadow) return rc;
+    if (onHead) {   // build 141: hair, beard, helmet - not drawn in the eyes at all (the shadow keeps them)
+        static const float none[4] = { 0, 0, 0, -1 };   // clip space: w > 0 everywhere in view, so everything is cut
+        d->SetClipPlane(0, none); FpSetRS(d, D3DRS_CLIPPLANEENABLE, D3DCLIPPLANE0); InterlockedIncrement(&g_fpClippedHead);
+        return rc | 1;
+    }
     const float (*pb)[12] = (const float (*)[12])S->tex;   // the player's bones in that snapshot
     float J[3], U[3], F[3];
     if (!player) {
@@ -2091,7 +2110,7 @@ static void FpFindTarget(void* cam, const float* V, const float* P) {
                     InterlockedExchange(&g_dgDeclYes, 0); InterlockedExchange(&g_dgDeclNo, 0);
                     Log("fp: diag - %ld bone-texture unlocks, %ld player/equipment draws from the mod's bone texture; snapshot taken from the bound texture %ld times, guessed %ld times",
                         InterlockedExchange(&g_dgUnlock, 0), InterlockedExchange(&g_dgBound, 0), InterlockedExchange(&g_dgTexHit, 0), InterlockedExchange(&g_dgTexMiss, 0)); g_dgOrderN = 0; } }
-                { static DWORD lastC; if (g_fpHideOn && nowT - lastC > 10000) { lastC = nowT; Log("fp: own-body cut used on %ld draws, carried-equipment cut on %ld draws in the last 10 s", InterlockedExchange(&g_fpClipped, 0), InterlockedExchange(&g_fpClippedEq, 0)); } }
+                { static DWORD lastC; if (g_fpHideOn && nowT - lastC > 10000) { lastC = nowT; Log("fp: own-body cut used on %ld draws, carried-equipment cut on %ld, hair / headwear hidden on %ld draws in the last 10 s", InterlockedExchange(&g_fpClipped, 0), InterlockedExchange(&g_fpClippedEq, 0), InterlockedExchange(&g_fpClippedHead, 0)); } }
                 if ((int)ok != state) { state = ok; Log("fp: %s (camera class %p, distance %.0f)", ok ? "character found under the camera target - first person available" : "no character under the camera target - first person paused", *(void* const*)o, dist); }
             }
             memcpy(g_fpTarget, tv, 12); memcpy(g_fpCam, cp, 12); g_fpHave = true;
