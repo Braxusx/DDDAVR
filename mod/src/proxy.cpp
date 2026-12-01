@@ -817,6 +817,7 @@ static bool FpBindPlayerTex(IDirect3DDevice9* d, int samp, const Snap* S) {
 }
 static void FpUnbindPlayerTex(IDirect3DDevice9* d) { d->SetTexture(g_fpPrevSamp, g_fpPrevTex); if (g_fpPrevTex) { g_fpPrevTex->Release(); g_fpPrevTex = nullptr; } }
 // returns bits: 1 = clip plane on, 2 = second pass wanted, 4 = own bone texture bound
+static float g_fpNearPl[4]; static bool g_fpNearOk;   // build 140
 static int FpClipPre(IDirect3DDevice9* d) {
     const FpVsInfo* v = FpVs(g_curVS);
     if (!v || v->samp < 0 || v->skinReg < 0 || v->skinReg >= 64) return 0;
@@ -880,7 +881,11 @@ static int FpClipPre(IDirect3DDevice9* d) {
         float cA[4]; bool okp = dxr::WorldPlaneToClip(wA, cA) && dxr::WorldPlaneToClip(wUp, g_fpPl[0]) && dxr::WorldPlaneToClip(wR, g_fpPl[1]) && dxr::WorldPlaneToClip(wL, g_fpPl[2])
             && dxr::WorldPlaneToClip(wRi, g_fpPl[3]) && dxr::WorldPlaneToClip(wLi, g_fpPl[4]) && dxr::WorldPlaneToClip(wFr, g_fpPl[5]);
         if (okp) {
-            d->SetClipPlane(0, cA); FpSetRS(d, D3DRS_CLIPPLANEENABLE, D3DCLIPPLANE0); InterlockedIncrement(&g_fpClipped);
+            // build 140: plus the near cut in every pass (plane 5)
+            g_fpNearOk = dxr::FpNearPlane(g_fpNearPl);
+            d->SetClipPlane(0, cA);
+            if (g_fpNearOk) d->SetClipPlane(5, g_fpNearPl);
+            FpSetRS(d, D3DRS_CLIPPLANEENABLE, D3DCLIPPLANE0 | (g_fpNearOk ? D3DCLIPPLANE5 : 0)); InterlockedIncrement(&g_fpClipped);
             return rc | 3;
         }
     }
@@ -889,10 +894,11 @@ static int FpClipPre(IDirect3DDevice9* d) {
     return rc | 1;
 }
 static void FpClipMore(IDirect3DDevice9* d, int pass) {   // pass 0: above the neck, right of the head; 1: left of it; 2: in front of the face
+    const DWORD nr = g_fpNearOk ? D3DCLIPPLANE5 : 0;   // build 140: the near cut stays on (plane 5, set in FpClipPre)
     d->SetClipPlane(0, g_fpPl[0]);
-    if (pass == 0) { d->SetClipPlane(1, g_fpPl[1]); FpSetRS(d, D3DRS_CLIPPLANEENABLE, D3DCLIPPLANE0 | D3DCLIPPLANE1); }
-    else if (pass == 1) { d->SetClipPlane(1, g_fpPl[2]); FpSetRS(d, D3DRS_CLIPPLANEENABLE, D3DCLIPPLANE0 | D3DCLIPPLANE1); }
-    else { d->SetClipPlane(1, g_fpPl[3]); d->SetClipPlane(2, g_fpPl[4]); d->SetClipPlane(3, g_fpPl[5]); FpSetRS(d, D3DRS_CLIPPLANEENABLE, D3DCLIPPLANE0 | D3DCLIPPLANE1 | D3DCLIPPLANE2 | D3DCLIPPLANE3); }
+    if (pass == 0) { d->SetClipPlane(1, g_fpPl[1]); FpSetRS(d, D3DRS_CLIPPLANEENABLE, D3DCLIPPLANE0 | D3DCLIPPLANE1 | nr); }
+    else if (pass == 1) { d->SetClipPlane(1, g_fpPl[2]); FpSetRS(d, D3DRS_CLIPPLANEENABLE, D3DCLIPPLANE0 | D3DCLIPPLANE1 | nr); }
+    else { d->SetClipPlane(1, g_fpPl[3]); d->SetClipPlane(2, g_fpPl[4]); d->SetClipPlane(3, g_fpPl[5]); FpSetRS(d, D3DRS_CLIPPLANEENABLE, D3DCLIPPLANE0 | D3DCLIPPLANE1 | D3DCLIPPLANE2 | D3DCLIPPLANE3 | nr); }
 }
 
 static IDirect3DBaseTexture9* g_curTex[8];

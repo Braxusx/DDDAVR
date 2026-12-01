@@ -298,7 +298,7 @@ static bool g_frameOpen; static XrFrameState g_fs{ XR_TYPE_FRAME_STATE };
 static Q g_refYaw{ 0, 0, 0, 1 }; static float g_refPos[3]; static bool g_refSet, g_wantRef;
 static long g_camCalls, g_camApplied;
 static WORD g_fpPadMask = 0x0280; static float g_fpPadHold = 0.6f; static WORD PadMask(const wchar_t* t);   // build 135: RB + right stick click, held
-static int g_fp, g_autoRecenter = 1; static float g_fpUp, g_fpFwd = 0.0f, g_fpHide = 0.22f, g_fpBarPush = 65.0f, g_fpBarLift = 5.0f, g_fpRetDist = 3000.0f, g_fpEye[3]; static volatile bool g_fpEyeValid, g_fpActive, g_fpLookOk; static float g_fpLook[2]; static volatile long g_fpSeq = -1;   // build 108
+static int g_fp, g_autoRecenter = 1; static float g_fpUp, g_fpFwd = 0.0f, g_fpHide = 0.22f, g_fpNear = 0.18f, g_fpBarPush = 65.0f, g_fpBarLift = 5.0f, g_fpRetDist = 3000.0f, g_fpEye[3]; static volatile bool g_fpEyeValid, g_fpActive, g_fpLookOk; static float g_fpLook[2]; static volatile long g_fpSeq = -1;   // build 108
 
 void ConfigureTracking(const wchar_t* ini) {
     g_track = GetPrivateProfileIntW(L"VR", L"HeadTracking", 1, ini);
@@ -315,13 +315,16 @@ void ConfigureTracking(const wchar_t* ini) {
     { wchar_t u[32]; GetPrivateProfileStringW(L"VR", L"FpUp", L"0.00", u, 32, ini); g_fpUp = (float)_wtof(u);
       GetPrivateProfileStringW(L"VR", L"FpForward", L"0.00", u, 32, ini); g_fpFwd = (float)_wtof(u);
       GetPrivateProfileStringW(L"VR", L"FpHide", L"0.22", u, 32, ini); g_fpHide = (float)_wtof(u);
+      // build 140: besides the box round the head, the own body is cut where it is closer than this to the eye (long hair
+      // falling past the face, wide hairstyles and hoods, large characters' faces); 0 = off
+      GetPrivateProfileStringW(L"VR", L"FpNear", L"0.18", u, 32, ini); g_fpNear = (float)_wtof(u);
       GetPrivateProfileStringW(L"VR", L"FpBarPush", L"65", u, 32, ini); g_fpBarPush = (float)_wtof(u);
       GetPrivateProfileStringW(L"VR", L"FpBarLift", L"5", u, 32, ini); g_fpBarLift = (float)_wtof(u);
       GetPrivateProfileStringW(L"VR", L"FpReticleDist", L"3000", u, 32, ini); g_fpRetDist = (float)_wtof(u); if (g_fpRetDist < 100) g_fpRetDist = 100;
       GetPrivateProfileStringW(L"VR", L"FpPadButtons", L"RB+RS", u, 32, ini); g_fpPadMask = PadMask(u);
       GetPrivateProfileStringW(L"VR", L"FpPadHold", L"0.6", u, 32, ini); g_fpPadHold = (float)_wtof(u); if (g_fpPadHold < 0) g_fpPadHold = 0; if (g_fpPadHold > 5) g_fpPadHold = 5; }
     g_autoRecenter = GetPrivateProfileIntW(L"VR", L"AutoRecenter", 1, ini);
-    Log("xr: FirstPerson=%d (F4 or the gamepad switches; eye %.2f m up, %.2f m forward of the character's head position; own body hidden within %.2f m) AutoRecenter=%d", g_fp, g_fpUp, g_fpFwd, g_fpHide, g_autoRecenter);
+    Log("xr: FirstPerson=%d (F4 or the gamepad switches; eye %.2f m up, %.2f m forward of the character's head position; own body hidden within %.2f m, near cut %.2f m) AutoRecenter=%d", g_fp, g_fpUp, g_fpFwd, g_fpHide, g_fpNear, g_autoRecenter);
 }
 
 // build 108: first person. proxy.cpp finds the game camera's look-at target each frame (SetFpEye); the eye is put there and
@@ -356,6 +359,13 @@ bool FpLookDir(float* fx, float* fz) { if (!g_fpLookOk || !g_fpActive) return fa
 bool FpClipPlane(float* pl) {
     if (!g_fpActive || g_fpHide <= 0 || !g_projValid) return false;
     const float p10 = g_modP[10], p14 = g_modP[14], d = g_fpHide * g_scale;
+    if (fabsf(g_modP[11] + 1) > 1e-3f || fabsf(p14) < 1e-3f) return false;
+    pl[0] = 0; pl[1] = 0; pl[2] = -d / p14; pl[3] = 1 - d * p10 / p14;
+    return true;
+}
+bool FpNearPlane(float* pl) {
+    if (!g_fpActive || g_fpNear <= 0 || !g_projValid) return false;
+    const float p10 = g_modP[10], p14 = g_modP[14], d = g_fpNear * g_scale;
     if (fabsf(g_modP[11] + 1) > 1e-3f || fabsf(p14) < 1e-3f) return false;
     pl[0] = 0; pl[1] = 0; pl[2] = -d / p14; pl[3] = 1 - d * p10 / p14;
     return true;

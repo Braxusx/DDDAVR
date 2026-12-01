@@ -15,6 +15,7 @@ void ConfigureTracking(const wchar_t* ini);
 void SetFpEye(const float* target, bool valid);
 bool FirstPerson();
 bool FpClipPlane(float* plane4);
+bool FpNearPlane(float* plane4);   // build 140: own body closer than FpNear to the eye is cut (hair, large heads)
 bool WorldPlaneToClip(const float* planeWorld, float* planeClip);
 bool ReplayFpEye(float* e);
 void SetFpSeq(long q);
