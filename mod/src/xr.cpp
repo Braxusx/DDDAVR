@@ -67,6 +67,7 @@ static CRITICAL_SECTION g_fcs; static volatile LONG g_fcsInit; static volatile L
  static volatile double g_lastPresentMs; static int g_keepAlive = 1;
 static XrCompositionLayerProjection s_pl; static XrCompositionLayerProjectionView s_pv[2]; static XrCompositionLayerQuad s_q[2];
 static const XrCompositionLayerBaseHeader* s_layers[2]; static uint32_t s_n;   // the last frame's layers, re-submitted while the game stalls
+static XrSwapchain g_scM; static std::vector<XrSwapchainImageD3D11KHR> g_imgM; static ID3D11Texture2D* g_mTex; static bool g_mBad; static long g_mBuilt; static XrCompositionLayerQuad g_mq;   // build 148: the menu
 static XrSwapchain g_scN; static std::vector<XrSwapchainImageD3D11KHR> g_imgN; static ID3D11Texture2D* g_nTex[5]; static int g_nShown = -1; static bool g_nBad;
 // build 075 DLSS: output (swapchain) size, packed-depth targets per eye, views of the eye pictures for scaled copies
 static UINT g_ow, g_oh;
@@ -130,7 +131,7 @@ static bool CreateD3D11(const LUID& luid) {
 
 static void Teardown() {
     ddlss::Shutdown();
-    for (auto& t : g_nTex) Rel(t); g_imgN.clear(); g_scN = XR_NULL_HANDLE; g_nShown = -1; g_nBad = false; s_n = 0;
+    for (auto& t : g_nTex) Rel(t); Rel(g_mTex); g_imgM.clear(); g_scM = XR_NULL_HANDLE; g_mBad = false; g_mBuilt = 0; g_imgN.clear(); g_scN = XR_NULL_HANDLE; g_nShown = -1; g_nBad = false; s_n = 0;
     Rel(g_srvMain); Rel(g_srvLeft); for (int e = 0; e < 2; e++) { Rel(g_dt11[e]); Rel(g_ds9[e]); Rel(g_dt9[e]); }
     vkb::Reset();
     Rel(g_t11); Rel(g_s9); Rel(g_t9); Rel(g_q9); g_img.clear(); g_sc = XR_NULL_HANDLE; g_img1.clear(); g_sc1 = XR_NULL_HANDLE;
@@ -297,9 +298,10 @@ void ShowMenu(const wchar_t* line1, const wchar_t* line2); void HideMenu();
 static bool g_frameOpen; static XrFrameState g_fs{ XR_TYPE_FRAME_STATE };
 static Q g_refYaw{ 0, 0, 0, 1 }; static float g_refPos[3]; static bool g_refSet, g_wantRef;
 static long g_camCalls, g_camApplied;
-static WORD g_fpPadMask = 0x0280; static float g_fpPadHold = 0.6f; static WORD PadMask(const wchar_t* t);   // build 135: RB + right stick click, held
+static WORD g_fpPadMask = 0x0080; static float g_fpPadHold = 0.6f; static WORD PadMask(const wchar_t* t);   // build 135: RB + right stick click, held
 static int g_fp, g_autoRecenter = 1; static float g_fpUp, g_fpFwd = 0.0f, g_fpHide = 0.22f, g_fpNear = 0.18f, g_fpBarPush = 65.0f, g_fpBarLift = 5.0f, g_fpRetDist = 3000.0f, g_fpEye[3]; static volatile bool g_fpEyeValid, g_fpActive, g_fpLookOk; static float g_fpLook[2]; static volatile long g_fpSeq = -1;   // build 108
 
+static void InstallPadHook();
 void ConfigureTracking(const wchar_t* ini) {
     g_track = GetPrivateProfileIntW(L"VR", L"HeadTracking", 1, ini);
     g_headPos = GetPrivateProfileIntW(L"VR", L"HeadPosition", 1, ini);
@@ -321,7 +323,8 @@ void ConfigureTracking(const wchar_t* ini) {
       GetPrivateProfileStringW(L"VR", L"FpBarPush", L"65", u, 32, ini); g_fpBarPush = (float)_wtof(u);
       GetPrivateProfileStringW(L"VR", L"FpBarLift", L"5", u, 32, ini); g_fpBarLift = (float)_wtof(u);
       GetPrivateProfileStringW(L"VR", L"FpReticleDist", L"3000", u, 32, ini); g_fpRetDist = (float)_wtof(u); if (g_fpRetDist < 100) g_fpRetDist = 100;
-      GetPrivateProfileStringW(L"VR", L"FpPadButtons", L"RB+RS", u, 32, ini); g_fpPadMask = PadMask(u);
+      // build 148: the right stick click alone, held (was FpPadButtons, RB + right stick click); a double click opens the menu
+      GetPrivateProfileStringW(L"VR", L"FpPadSwitch", L"RS", u, 32, ini); g_fpPadMask = PadMask(u);
       GetPrivateProfileStringW(L"VR", L"FpPadHold", L"0.6", u, 32, ini); g_fpPadHold = (float)_wtof(u); if (g_fpPadHold < 0) g_fpPadHold = 0; if (g_fpPadHold > 5) g_fpPadHold = 5; }
     g_autoRecenter = GetPrivateProfileIntW(L"VR", L"AutoRecenter", 1, ini);
     Log("xr: FirstPerson=%d (F4 or the gamepad switches; eye %.2f m up, %.2f m forward of the character's head position; own body hidden within %.2f m, near cut %.2f m) AutoRecenter=%d", g_fp, g_fpUp, g_fpFwd, g_fpHide, g_fpNear, g_autoRecenter);
@@ -354,9 +357,22 @@ static WORD PadMask(const wchar_t* t) {   // "RB+B" -> XInput button bits; unkno
 // build 144: the first-person eye can be moved within the head (Insert menu): right, up, forward in cm, saved as FpEyeRight / FpEyeUp /
 // FpEyeForward in [VR] (build 145: FpEyeSide / FpEyeHeight - 144 had the two swapped, its saved values are not reused). 0 0 0 is the eye point the mod always used (9 cm above and 8 cm in front of the head joint).
 static float g_fpAdj[3]; static bool g_fpAdjRead;
+// build 148: the VR menu's first-person settings (read once from ddda_vr.ini, changed by the menu, written when it closes)
+static int g_hcSize = 3, g_hcDepth = 24, g_turnBody = 1, g_hideBack = 1; static float g_smooth = 0.30f;
+static const float kHcSize[5][2] = { { 13, 17 }, { 18, 22 }, { 23, 26 }, { 28, 30 }, { 35, 35 } };   // half width, reach in front of the head joint (cm)
 static void FpAdjRead() { if (g_fpAdjRead || !g_iniPath[0]) return; g_fpAdjRead = true; static const wchar_t* k[3] = { L"FpEyeSide", L"FpEyeHeight", L"FpEyeForward" };
     for (int i = 0; i < 3; i++) { wchar_t u[32]; GetPrivateProfileStringW(L"VR", k[i], L"0", u, 32, g_iniPath); float v = (float)_wtof(u); if (v < -20) v = -20; if (v > 20) v = 20; g_fpAdj[i] = v; }
-    Log("xr: first-person eye adjust right %.1f, up %.1f, forward %.1f cm", g_fpAdj[0], g_fpAdj[1], g_fpAdj[2]); }
+    g_hcSize = GetPrivateProfileIntW(L"VR", L"FpHeadCutSize", 3, g_iniPath); if (g_hcSize < 1) g_hcSize = 1; if (g_hcSize > 5) g_hcSize = 5;
+    g_hcDepth = GetPrivateProfileIntW(L"VR", L"FpHeadCutDepth", 24, g_iniPath); if (g_hcDepth < 0) g_hcDepth = 0; if (g_hcDepth > 40) g_hcDepth = 40;
+    g_turnBody = GetPrivateProfileIntW(L"VR", L"FpTurnBody", 1, g_iniPath) ? 1 : 0;
+    g_hideBack = GetPrivateProfileIntW(L"VR", L"FpHideBack", 1, g_iniPath) ? 1 : 0;
+    { wchar_t u[32]; GetPrivateProfileStringW(L"VR", L"FpSmooth", L"0.30", u, 32, g_iniPath); g_smooth = (float)_wtof(u); if (g_smooth < 0) g_smooth = 0; if (g_smooth > 1) g_smooth = 1; }
+    Log("xr: first-person eye adjust right %.1f, up %.1f, forward %.1f cm; head cut size %d, %d cm below the head; turn body %d, smoothing %.2f s, hide carried weapons %d",
+        g_fpAdj[0], g_fpAdj[1], g_fpAdj[2], g_hcSize, g_hcDepth, g_turnBody, g_smooth, g_hideBack); }
+void FpHeadCut(float* halfWidth, float* front, float* depth) { FpAdjRead(); *halfWidth = kHcSize[g_hcSize - 1][0]; *front = kHcSize[g_hcSize - 1][1]; *depth = (float)g_hcDepth; }
+bool FpTurnBodyOn() { FpAdjRead(); return g_turnBody != 0; }
+bool FpHideBackOn() { FpAdjRead(); return g_hideBack != 0; }
+float FpSmoothSec() { FpAdjRead(); return g_smooth; }
 void FpEyeAdjust(float* o) { FpAdjRead(); memcpy(o, g_fpAdj, 12); }
 void SetFpEye(const float* target, bool valid) { if (valid) memcpy(g_fpEye, target, 12); g_fpEyeValid = valid; }
 bool FirstPerson() { return g_fp != 0; }
@@ -919,12 +935,213 @@ static const XrCompositionLayerBaseHeader* NoticeLayer() {
     g_nq.size = { 0.6f, 0.6f * NH / NW };
     return (const XrCompositionLayerBaseHeader*)&g_nq;
 }
+// ---------------------------------------------------------------- build 148: the VR menu (Ghost of a Tale style) and the gamepad
+struct PadState { WORD btn; SHORT lx, ly, rx, ry; };
+typedef DWORD(WINAPI* XGS)(DWORD, void*);
+struct XStateRaw { DWORD pkt; WORD btn; BYTE lt, rt; SHORT lx, ly, rx, ry; };
+static XGS g_xgsReal; static volatile bool g_menuOpen; static volatile WORD g_padBlock; static volatile long g_menuSeq = 1;
+static XGS XgsReal() {
+    static bool tried; if (!tried) { tried = true; HMODULE h = GetModuleHandleW(L"xinput1_3.dll"); if (!h) h = LoadLibraryW(L"xinput1_3.dll"); if (!h) h = LoadLibraryW(L"xinput9_1_0.dll");
+        if (h && !g_xgsReal) g_xgsReal = (XGS)GetProcAddress(h, "XInputGetState"); Log("xr: gamepad: XInput %s; first person switch buttons 0x%04x held %.1f s, double right stick click = menu", g_xgsReal ? "found" : "NOT found", g_fpPadMask, g_fpPadHold); }
+    return g_xgsReal;
+}
+static bool PadRead(PadState& o) {
+    memset(&o, 0, sizeof o); XGS x = XgsReal(); if (!x) return false;
+    static int idx = 0; static double scanAt; XStateRaw st;
+    if (idx >= 0 && x((DWORD)idx, &st) == 0) { o.btn = st.btn; o.lx = st.lx; o.ly = st.ly; o.rx = st.rx; o.ry = st.ry; return true; }
+    if (Ms() >= scanAt) { scanAt = Ms() + 2000; idx = -1; for (DWORD i = 0; i < 4; i++) if (x(i, &st) == 0) { idx = (int)i; break; } }   // an absent pad is slow to ask: look again every 2 s only
+    return false;
+}
+// the game's XInputGetState: while the menu is open it does not see the right stick, the d-pad, A, B and the right stick click;
+// buttons held when the menu closes stay hidden from it until they are let go
+static const WORD kMenuButtons = 0x000F | 0x0080 | 0x1000 | 0x2000;
+static DWORD WINAPI HkXInputGetState(DWORD i, void* st) {
+    const DWORD r = g_xgsReal ? g_xgsReal(i, st) : 1167;   // ERROR_DEVICE_NOT_CONNECTED
+    if (r == 0 && st) { XStateRaw* s = (XStateRaw*)st;
+        if (g_menuOpen) { s->btn &= ~kMenuButtons; s->rx = s->ry = 0; }
+        else if (g_padBlock) { g_padBlock &= s->btn; s->btn &= ~g_padBlock; } }
+    return r;
+}
+static void InstallPadHook() {   // the game imports XInputGetState from XINPUT1_3.dll by ordinal 2
+    static bool done; if (done) return; done = true;
+    HMODULE h = GetModuleHandleW(L"xinput1_3.dll"); if (!h) h = LoadLibraryW(L"xinput1_3.dll"); if (h) g_xgsReal = (XGS)GetProcAddress(h, "XInputGetState");
+    if (!g_xgsReal) { Log("xr: gamepad hook: XInput not found"); return; }
+    uint8_t* base = (uint8_t*)GetModuleHandleW(nullptr); int patched = 0;
+    {
+        IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
+        const IMAGE_DATA_DIRECTORY& dd = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+        for (IMAGE_IMPORT_DESCRIPTOR* d = (IMAGE_IMPORT_DESCRIPTOR*)(base + dd.VirtualAddress); dd.VirtualAddress && d->Name; d++) {
+            const char* nm = (const char*)(base + d->Name); if (_strnicmp(nm, "xinput", 6)) continue;
+            IMAGE_THUNK_DATA* ot = (IMAGE_THUNK_DATA*)(base + (d->OriginalFirstThunk ? d->OriginalFirstThunk : d->FirstThunk)); IMAGE_THUNK_DATA* ft = (IMAGE_THUNK_DATA*)(base + d->FirstThunk);
+            for (; ot->u1.AddressOfData; ot++, ft++) {
+                bool hit = false;
+                if (IMAGE_SNAP_BY_ORDINAL(ot->u1.Ordinal)) hit = IMAGE_ORDINAL(ot->u1.Ordinal) == 2;
+                else hit = !strcmp((const char*)((IMAGE_IMPORT_BY_NAME*)(base + ot->u1.AddressOfData))->Name, "XInputGetState");
+                if (!hit) continue;
+                DWORD op; if (VirtualProtect(&ft->u1.Function, sizeof(ft->u1.Function), PAGE_READWRITE, &op)) {
+                    if (ft->u1.Function != (decltype(ft->u1.Function))(uintptr_t)HkXInputGetState) g_xgsReal = (XGS)(uintptr_t)ft->u1.Function;
+                    ft->u1.Function = (decltype(ft->u1.Function))(uintptr_t)HkXInputGetState; VirtualProtect(&ft->u1.Function, sizeof(ft->u1.Function), op, &op); patched++; }
+            }
+        }
+    }
+    Log("xr: gamepad hook on the game's XInputGetState: %d import(s) patched", patched);
+}
+
+enum { M_VIEW, M_SIDE, M_FWD, M_UP, M_RESET, M_HCSIZE, M_HCDEPTH, M_TURN, M_SMOOTH, M_BACK, M_SCALE, M_CLOSE, M_N };
+static const wchar_t* kMenuLabel[M_N] = { L"View", L"Camera left / right", L"Camera back / forward", L"Camera down / up", L"Camera position back to default",
+    L"Hidden head and hair area: size", L"Hidden head and hair area: depth", L"Turn the body with your view", L"Head motion smoothing", L"Hide weapons carried on the back", L"World scale", L"Close" };
+static int g_menuSel;
+static struct MenuSaved { int fp, hcSize, hcDepth, turn, back; float adj[3], smooth, scale; } g_menu0;
+static void MenuRedraw() { InterlockedIncrement(&g_menuSeq); }
+static void MenuValue(int i, wchar_t* v, int n) {
+    v[0] = 0;
+    switch (i) {
+        case M_VIEW: wcsncpy(v, g_fp ? L"First person" : L"Third person", n); break;
+        case M_SIDE: swprintf(v, n, L"%+.1f cm", g_fpAdj[0]); break;
+        case M_FWD: swprintf(v, n, L"%+.1f cm", g_fpAdj[2]); break;
+        case M_UP: swprintf(v, n, L"%+.1f cm", g_fpAdj[1]); break;
+        case M_HCSIZE: swprintf(v, n, L"%d of 5  (%d cm wide)", g_hcSize, (int)(2 * kHcSize[g_hcSize - 1][0])); break;
+        case M_HCDEPTH: swprintf(v, n, L"%d cm below the head", g_hcDepth); break;
+        case M_TURN: wcsncpy(v, g_turnBody ? L"On" : L"Off", n); break;
+        case M_SMOOTH: if (g_smooth < 0.001f) wcsncpy(v, L"Off", n); else swprintf(v, n, L"%.2f s", g_smooth); break;
+        case M_BACK: wcsncpy(v, g_hideBack ? L"On" : L"Off", n); break;
+        case M_SCALE: swprintf(v, n, L"%.2f", 100.0f / g_scale); break;
+        default: break; }
+}
+static void MenuToggle() {
+    FpAdjRead();
+    if (!g_menuOpen) {
+        g_menu0 = { g_fp, g_hcSize, g_hcDepth, g_turnBody, g_hideBack, { g_fpAdj[0], g_fpAdj[1], g_fpAdj[2] }, g_smooth, g_scale };
+        g_menuSel = 0; g_menuOpen = true; MenuRedraw(); Log("xr: menu opened"); return; }
+    g_menuOpen = false;
+    PadState ps; if (PadRead(ps)) g_padBlock = ps.btn & kMenuButtons;   // still held: kept from the game until let go
+    bool saved = false; const wchar_t* ini = g_iniPath; wchar_t v[32];
+    auto putI = [&](const wchar_t* k, int a, int b) { if (a != b && ini[0]) { swprintf(v, 32, L"%d", a); WritePrivateProfileStringW(L"VR", k, v, ini); saved = true; } };
+    auto putF = [&](const wchar_t* k, float a, float b, const wchar_t* fmt) { if (fabsf(a - b) > 0.0001f && ini[0]) { swprintf(v, 32, fmt, a); WritePrivateProfileStringW(L"VR", k, v, ini); saved = true; } };
+    putI(L"FirstPerson", g_fp, g_menu0.fp); putI(L"FpHeadCutSize", g_hcSize, g_menu0.hcSize); putI(L"FpHeadCutDepth", g_hcDepth, g_menu0.hcDepth);
+    putI(L"FpTurnBody", g_turnBody, g_menu0.turn); putI(L"FpHideBack", g_hideBack, g_menu0.back);
+    putF(L"FpEyeSide", g_fpAdj[0], g_menu0.adj[0], L"%.1f"); putF(L"FpEyeHeight", g_fpAdj[1], g_menu0.adj[1], L"%.1f"); putF(L"FpEyeForward", g_fpAdj[2], g_menu0.adj[2], L"%.1f");
+    putF(L"FpSmooth", g_smooth, g_menu0.smooth, L"%.2f"); putF(L"WorldScale", g_scale, g_menu0.scale, L"%.2f");
+    if (saved) ShowMessage(L"Settings saved", 2.0);
+    Log("xr: menu closed: first person %d, eye right %.1f up %.1f forward %.1f cm, head cut size %d depth %d cm, turn body %d, smoothing %.2f s, hide carried weapons %d, world scale %.2f%s",
+        g_fp, g_fpAdj[0], g_fpAdj[1], g_fpAdj[2], g_hcSize, g_hcDepth, g_turnBody, g_smooth, g_hideBack, 100.0f / g_scale, saved ? " (saved)" : "");
+}
+static void MenuChange(int dir, bool action) {   // dir -1 / +1 = Left / Right; action = A / Enter
+    switch (g_menuSel) {
+        case M_VIEW: g_fp = !g_fp; Log("xr: menu -> first person %s", g_fp ? "on" : "off"); break;
+        case M_SIDE: case M_FWD: case M_UP: { if (action) return; float& a = g_fpAdj[g_menuSel == M_SIDE ? 0 : g_menuSel == M_UP ? 1 : 2]; a = floorf(a * 2.0f + 0.5f) / 2.0f + dir * 0.5f; if (a < -20) a = -20; if (a > 20) a = 20; } break;
+        case M_RESET: if (!action) return; g_fpAdj[0] = g_fpAdj[1] = g_fpAdj[2] = 0; break;
+        case M_HCSIZE: if (action) return; g_hcSize += dir; if (g_hcSize < 1) g_hcSize = 1; if (g_hcSize > 5) g_hcSize = 5; break;
+        case M_HCDEPTH: if (action) return; g_hcDepth += dir * 2; if (g_hcDepth < 0) g_hcDepth = 0; if (g_hcDepth > 40) g_hcDepth = 40; break;
+        case M_TURN: g_turnBody = !g_turnBody; break;
+        case M_SMOOTH: if (action) return; g_smooth = floorf(g_smooth * 20.0f + 0.5f) / 20.0f + dir * 0.05f; if (g_smooth < 0) g_smooth = 0; if (g_smooth > 1) g_smooth = 1; break;
+        case M_BACK: g_hideBack = !g_hideBack; break;
+        case M_SCALE: { if (action) return; float sz = 100.0f / g_scale; sz = floorf(sz * 20.0f + 0.5f) / 20.0f + dir * 0.05f; if (sz < 0.5f) sz = 0.5f; if (sz > 2.0f) sz = 2.0f; g_scale = 100.0f / sz; } break;
+        case M_CLOSE: if (action) MenuToggle(); return;
+    }
+    MenuRedraw();
+}
+static void MenuInput(double now, const PadState& ps, WORD pdown, bool havePad) {
+    // one direction at a time: keyboard arrows, d-pad, right stick; first step at once, held: repeats after 0.4 s every 0.13 s
+    int v = 0, h = 0;
+    if ((GetAsyncKeyState(VK_UP) & 0x8000) || (havePad && ((ps.btn & 1) || ps.ry > 16000))) v = -1;
+    else if ((GetAsyncKeyState(VK_DOWN) & 0x8000) || (havePad && ((ps.btn & 2) || ps.ry < -16000))) v = 1;
+    if ((GetAsyncKeyState(VK_LEFT) & 0x8000) || (havePad && ((ps.btn & 4) || ps.rx < -16000))) h = -1;
+    else if ((GetAsyncKeyState(VK_RIGHT) & 0x8000) || (havePad && ((ps.btn & 8) || ps.rx > 16000))) h = 1;
+    if (v && h) { if (abs(ps.ry) >= abs(ps.rx)) h = 0; else v = 0; }
+    static int lastV, lastH; static double repAt;
+    int sv = 0, sh = 0;
+    if (v != lastV || h != lastH) { sv = v; sh = h; repAt = now + 400; }
+    else if ((v || h) && now >= repAt) { sv = v; sh = h; repAt = now + 130; }
+    lastV = v; lastH = h;
+    if (sv) { g_menuSel = (g_menuSel + sv + M_N) % M_N; MenuRedraw(); }
+    if (sh) { const int s0 = g_menuSel; if (s0 != M_RESET && s0 != M_CLOSE) MenuChange(sh, false); }
+    static bool enp; const bool en = (GetAsyncKeyState(VK_RETURN) & 0x8000) != 0;
+    if ((en && !enp) || (pdown & 0x1000)) MenuChange(0, true);
+    enp = en;
+}
+// the menu picture (GDI) and its head-locked quad
+static const UINT MW = 1024, MH = 900;
+static bool MenuPicture() {
+    HDC dc = CreateCompatibleDC(nullptr);
+    BITMAPINFO bi{}; bi.bmiHeader.biSize = sizeof bi.bmiHeader; bi.bmiHeader.biWidth = MW; bi.bmiHeader.biHeight = -(LONG)MH; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+    void* bits = nullptr; HBITMAP bm = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    const int rowH = 54, top0 = 150, size = 34;
+    HFONT ft = CreateFontW(-46, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI");
+    HFONT fr = CreateFontW(-size, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI");
+    HFONT fh = CreateFontW(-24, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI");
+    bool ok = dc && bm && bits && ft && fr && fh;
+    if (ok) {
+        HGDIOBJ ob = SelectObject(dc, bm), of = SelectObject(dc, ft);
+        SetBkMode(dc, TRANSPARENT);
+        auto box = [&](int x0, int y0, int x1, int y1, COLORREF c) { RECT r = { x0, y0, x1, y1 }; HBRUSH b = CreateSolidBrush(c); FillRect(dc, &r, b); DeleteObject(b); };
+        box(0, 0, MW, MH, RGB(140, 128, 102));                       // edge
+        box(4, 4, MW - 4, MH - 4, RGB(8, 8, 8));                       // board
+        SetTextColor(dc, RGB(236, 230, 214));
+        RECT rt = { 0, 22, (LONG)MW, 100 }; DrawTextW(dc, L"DRAGON'S DOGMA VR", -1, &rt, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+        box(50, 118, MW - 50, 121, RGB(140, 128, 102));                // line
+        SelectObject(dc, fr);
+        for (int i = 0; i < M_N; i++) {
+            const int y = top0 + i * rowH;
+            if (i == g_menuSel) box(30, y, MW - 30, y + rowH - 4, RGB(48, 46, 42));
+            SetTextColor(dc, i == g_menuSel ? RGB(255, 250, 235) : RGB(200, 196, 186));
+            RECT rl = { 60, y, (LONG)MW - 60, y + rowH - 4 }; DrawTextW(dc, kMenuLabel[i], -1, &rl, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            wchar_t v[64]; MenuValue(i, v, 64);
+            if (v[0]) DrawTextW(dc, v, -1, &rl, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+        }
+        SelectObject(dc, fh); SetTextColor(dc, RGB(170, 166, 156));
+        RECT rh = { 20, (LONG)MH - 72, (LONG)MW - 20, (LONG)MH - 20 };
+        DrawTextW(dc, L"Right stick / d-pad / arrows: select and change     A / Enter: choose     B / Insert: close", -1, &rh, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+        GdiFlush();
+        uint32_t* px = (uint32_t*)bits;
+        for (UINT k = 0; k < MW * MH; k++) { uint32_t& c = px[k]; const float a = 0.94f;   // premultiplied, nearly opaque
+            const uint32_t b = (uint32_t)((c & 0xff) * a), g = (uint32_t)(((c >> 8) & 0xff) * a), r = (uint32_t)(((c >> 16) & 0xff) * a);
+            c = b | g << 8 | r << 16 | (uint32_t)(a * 255.0f + 0.5f) << 24; }
+        Rel(g_mTex);
+        D3D11_TEXTURE2D_DESC td{}; td.Width = MW; td.Height = MH; td.MipLevels = td.ArraySize = 1; td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA sd{ bits, MW * 4, 0 };
+        ok = SUCCEEDED(g_d11->CreateTexture2D(&td, &sd, &g_mTex));
+        SelectObject(dc, of); SelectObject(dc, ob);
+    }
+    if (ft) DeleteObject(ft); if (fr) DeleteObject(fr); if (fh) DeleteObject(fh); if (bm) DeleteObject(bm); if (dc) DeleteDC(dc);
+    return ok;
+}
+static const XrCompositionLayerBaseHeader* MenuLayer() {
+    if (!g_menuOpen || !g_viewSp || !g_sess || !g_scFmt) return nullptr;
+    if (!g_scM) {
+        if (g_mBad) return nullptr; g_mBad = true;
+        XrSwapchainCreateInfo ci{ XR_TYPE_SWAPCHAIN_CREATE_INFO };
+        ci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
+        ci.format = g_scFmt; ci.sampleCount = 1; ci.width = MW; ci.height = MH; ci.faceCount = ci.arraySize = ci.mipCount = 1;
+        if (!Ok(p_xrCreateSwapchain(g_sess, &ci, &g_scM), "xrCreateSwapchain (menu)")) { g_scM = XR_NULL_HANDLE; return nullptr; }
+        uint32_t n = 0; p_xrEnumerateSwapchainImages(g_scM, 0, &n, nullptr);
+        g_imgM.assign(n, XrSwapchainImageD3D11KHR{ XR_TYPE_SWAPCHAIN_IMAGE_D3D11_KHR });
+        p_xrEnumerateSwapchainImages(g_scM, n, &n, (XrSwapchainImageBaseHeader*)g_imgM.data());
+        g_mBad = false; g_mBuilt = 0;
+    }
+    const long seq = g_menuSeq;
+    if (seq != g_mBuilt) {
+        if (!MenuPicture()) return nullptr;
+        XrSwapchainImageAcquireInfo ai{ XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO }; XrSwapchainImageWaitInfo wi{ XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO }; wi.timeout = 100000000;
+        XrSwapchainImageReleaseInfo ri{ XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO }; uint32_t i = 0;
+        if (!Ok(p_xrAcquireSwapchainImage(g_scM, &ai, &i), "acquire menu") || !Ok(p_xrWaitSwapchainImage(g_scM, &wi), "wait menu")) return nullptr;
+        g_c11->CopyResource(g_imgM[i].texture, g_mTex); p_xrReleaseSwapchainImage(g_scM, &ri);
+        g_mBuilt = seq;
+    }
+    g_mq = XrCompositionLayerQuad{ XR_TYPE_COMPOSITION_LAYER_QUAD };
+    g_mq.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT; g_mq.space = g_viewSp; g_mq.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+    g_mq.pose.orientation.w = 1; g_mq.pose.position = { 0.0f, 0.0f, -1.5f };
+    g_mq.subImage.swapchain = g_scM; g_mq.subImage.imageRect = { { 0, 0 }, { (int32_t)MW, (int32_t)MH } };
+    g_mq.size = { 1.1f, 1.1f * MH / MW };
+    return (const XrCompositionLayerBaseHeader*)&g_mq;
+}
 static void SaveLayers(const XrFrameEndInfo& ei) {
     if (!ei.layerCount) return;
     uint32_t n = 0; int qi = 0;
     for (uint32_t k = 0; k < ei.layerCount && n < 2; k++) {
         const XrCompositionLayerBaseHeader* h = ei.layers[k];
-        if (h == (const XrCompositionLayerBaseHeader*)&g_nq) continue;
+        if (h == (const XrCompositionLayerBaseHeader*)&g_nq || h == (const XrCompositionLayerBaseHeader*)&g_mq) continue;
         if (h->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION) {
             const auto* p = (const XrCompositionLayerProjection*)h; s_pl = *p; for (uint32_t e = 0; e < 2 && e < p->viewCount; e++) s_pv[e] = p->views[e];
             s_pl.views = s_pv; s_pl.next = nullptr; s_layers[n++] = (const XrCompositionLayerBaseHeader*)&s_pl;
@@ -943,10 +1160,11 @@ static bool KeepAliveFrame() {
     if (g_presentWant || g_quit) return false;
     EnterCriticalSection(&g_fcs);
     if (!g_presentWant && g_keepAlive && g_sess && g_running && !g_dead && g_frameOpen && g_lastPresentMs > 0 && Ms() - g_lastPresentMs > 300) {
-        const XrCompositionLayerBaseHeader* layers[3]; uint32_t n = 0;
+        const XrCompositionLayerBaseHeader* layers[5]; uint32_t n = 0;
         if (g_fs.shouldRender) {
             for (uint32_t k = 0; k < s_n; k++) layers[n++] = s_layers[k];
             if (const XrCompositionLayerBaseHeader* nl = NoticeLayer()) layers[n++] = nl;
+            if (const XrCompositionLayerBaseHeader* ml = MenuLayer()) layers[n++] = ml;
         }
         XrFrameEndInfo ei{ XR_TYPE_FRAME_END_INFO }; ei.displayTime = g_fs.predictedDisplayTime; ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
         ei.layerCount = n; ei.layers = layers;
@@ -1025,55 +1243,32 @@ static void OnPresentLocked(IDirect3DDevice9* dev) {
         static bool homep; bool home = (GetAsyncKeyState(VK_HOME) & 0x8000) != 0;   // DLSS on / off (build 075 on Insert; Home since build 132)
         if (home && !homep) ddlss::Toggle();
         homep = home;
-        {   // build 132: in-game menu. Insert opens / closes it; Left / Right change the value; it applies at once and is written to
-            // ddda_vr.ini when the menu closes. Build 144: Up / Down pick the setting - world scale (steps of 0.05, 0.50 .. 2.00, the
-            // launcher's scale: WorldScale = 100 / size) and the first-person eye: left / right, up / down, forward / back (0.5 cm steps, +-20).
-            static bool insp, open, lp, rp, up0, dn0; static double rep; static float size0, adj0[3]; static int sel;
-            FpAdjRead();
-            const bool ins = (GetAsyncKeyState(VK_INSERT) & 0x8000) != 0;
-            auto show = [&]() { wchar_t l1[64];
-                if (sel == 0) swprintf(l1, 64, L"World scale   %.2f", 100.0f / g_scale);
-                else if (sel == 1) swprintf(l1, 64, L"1st person eye   right %+.1f cm", g_fpAdj[0]);
-                else if (sel == 2) swprintf(l1, 64, L"1st person eye   up %+.1f cm", g_fpAdj[1]);
-                else swprintf(l1, 64, L"1st person eye   forward %+.1f cm", g_fpAdj[2]);
-                ShowMenu(l1, L"Up / Down: setting    Left / Right: change    Insert: close"); };
-            if (ins && !insp) { open = !open;
-                if (open) { size0 = 100.0f / g_scale; memcpy(adj0, g_fpAdj, 12); show(); Log("xr: menu opened (scale %.2f, eye %.1f %.1f %.1f)", size0, g_fpAdj[0], g_fpAdj[1], g_fpAdj[2]); }
-                else { HideMenu(); const float sz = 100.0f / g_scale; bool saved = false;
-                    if (fabsf(sz - size0) > 0.001f && g_iniPath[0]) { wchar_t v[32]; swprintf(v, 32, L"%.2f", g_scale); WritePrivateProfileStringW(L"VR", L"WorldScale", v, g_iniPath); saved = true; }
-                    static const wchar_t* k[3] = { L"FpEyeSide", L"FpEyeHeight", L"FpEyeForward" };
-                    for (int i = 0; i < 3; i++) if (fabsf(g_fpAdj[i] - adj0[i]) > 0.001f && g_iniPath[0]) { wchar_t v[32]; swprintf(v, 32, L"%.1f", g_fpAdj[i]); WritePrivateProfileStringW(L"VR", k[i], v, g_iniPath); saved = true; }
-                    if (saved) ShowMessage(L"Settings saved", 2.0);
-                    Log("xr: menu closed (scale %.2f, WorldScale %.2f, eye right %.1f up %.1f forward %.1f cm)", sz, g_scale, g_fpAdj[0], g_fpAdj[1], g_fpAdj[2]); } }
-            insp = ins;
-            if (open) {
-                const bool u = (GetAsyncKeyState(VK_UP) & 0x8000) != 0, dn = (GetAsyncKeyState(VK_DOWN) & 0x8000) != 0;
-                if (u && !up0) { sel = (sel + 3) % 4; show(); } if (dn && !dn0) { sel = (sel + 1) % 4; show(); }
-                up0 = u; dn0 = dn;
-                const bool l = (GetAsyncKeyState(VK_LEFT) & 0x8000) != 0, r = (GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0; int dir = 0;
-                if (l && !lp) { dir = -1; rep = now + 400; } else if (r && !rp) { dir = 1; rep = now + 400; }
-                else if ((l || r) && now >= rep) { dir = l ? -1 : 1; rep = now + 120; }   // held: repeats
-                lp = l; rp = r;
-                if (dir && sel == 0) { float sz = 100.0f / g_scale; sz = floorf(sz * 20.0f + 0.5f) / 20.0f + dir * 0.05f; if (sz < 0.5f) sz = 0.5f; if (sz > 2.0f) sz = 2.0f; g_scale = 100.0f / sz; show(); }
-                else if (dir) { float& a = g_fpAdj[sel - 1]; a = floorf(a * 2.0f + 0.5f) / 2.0f + dir * 0.5f; if (a < -20) a = -20; if (a > 20) a = 20; show(); }
-            }
+        // build 148: the VR menu (GoaT style) and the gamepad. Insert, or a double click of the right stick, opens / closes it; B also closes
+        // it. Up / Down (keyboard arrows, right stick, d-pad) pick a line, Left / Right change it, Enter / A run a line's action. While it is
+        // open the game does not see the right stick, the d-pad, A and B (XInputGetState hook). Holding the right stick click switches
+        // between first and third person (FpPadSwitch buttons, FpPadHold seconds).
+        InstallPadHook();   // once, on the first frame (not from DllMain)
+        PadState ps; const bool havePad = PadRead(ps); const WORD pb = havePad ? ps.btn : 0;
+        static WORD pbPrev; const WORD pdown = pb & ~pbPrev; pbPrev = pb;
+        bool toggleMenu = false;
+        {   static bool insp; const bool ins = (GetAsyncKeyState(VK_INSERT) & 0x8000) != 0; if (ins && !insp) toggleMenu = true; insp = ins; }
+        {   // right stick click: a short click twice within 0.45 s = menu; held = first person switch
+            static double rsDown, lastClick; static bool rsHeld;
+            const bool rs = (pb & 0x0080) != 0;
+            if (rs && !rsHeld) rsDown = now;
+            if (!rs && rsHeld) { if (now - rsDown < 300) { if (lastClick && now - lastClick < 450) { toggleMenu = true; lastClick = 0; } else lastClick = now; } else lastClick = 0; }
+            rsHeld = rs;
         }
+        if (g_menuOpen && (pdown & 0x2000)) toggleMenu = true;   // B
+        if (toggleMenu) MenuToggle();
+        if (g_menuOpen) MenuInput(now, ps, pdown, havePad);
         static bool f2p; bool f2 = (GetAsyncKeyState(VK_F4) & 0x8000) != 0 && !(GetAsyncKeyState(VK_MENU) & 0x8000) && !(GetAsyncKeyState(VK_CONTROL) & 0x8000);   // build 139: F4 (F1-F3 are the game's pawn orders; was F2)   // build 108: first person on / off
-        bool pad = false;
-        if (g_fpPadMask) {   // build 134: the same switch on the gamepad (FpPadButtons, default RB + right stick click), all buttons of the combination held
-            typedef DWORD(WINAPI* XGS)(DWORD, void*); static XGS xgs; static bool tried; static int idx = 0; static double scanAt;
-            if (!tried) { tried = true; HMODULE h = GetModuleHandleW(L"xinput1_3.dll"); if (!h) h = LoadLibraryW(L"xinput1_3.dll"); if (!h) h = LoadLibraryW(L"xinput9_1_0.dll");
-                if (h) xgs = (XGS)GetProcAddress(h, "XInputGetState"); Log("xr: gamepad switch for first person: buttons 0x%04x held %.1f s, XInput %s", g_fpPadMask, g_fpPadHold, xgs ? "found" : "NOT found"); }
-            if (xgs) { struct { DWORD pkt; WORD btn; BYTE lt, rt; SHORT lx, ly, rx, ry; } st;
-                if (idx >= 0 && xgs((DWORD)idx, &st) == 0) pad = (st.btn & g_fpPadMask) == g_fpPadMask;
-                else if (now >= scanAt) { scanAt = now + 2000; idx = -1; for (DWORD i = 0; i < 4; i++) if (xgs(i, &st) == 0) { idx = (int)i; break; } }   // an absent pad is slow to ask: look again every 2 s only
-            }
-        }
-        // build 135: a long press (FpPadHold seconds, default 0.6) - the right stick click alone is the game's own camera reset
+        const bool pad = g_fpPadMask && (pb & g_fpPadMask) == g_fpPadMask;
+        // build 135: a long press (FpPadHold seconds, default 0.6) - a short click is the game's own camera reset
         static double padSince; static bool padFired; bool padGo = false;
         if (pad) { if (!padSince) padSince = now; if (!padFired && now - padSince >= g_fpPadHold * 1000.0) { padFired = true; padGo = true; } }
         else { padSince = 0; padFired = false; }
-        if ((f2 && !f2p) || padGo) { g_fp = !g_fp; Log("xr: %s -> first person %s", padGo ? "gamepad" : "F4", g_fp ? "on" : "off"); ShowMessage(g_fp ? L"First person: ON" : L"First person: OFF", 2.0); }
+        if ((f2 && !f2p) || padGo) { g_fp = !g_fp; Log("xr: %s -> first person %s", padGo ? "gamepad" : "F4", g_fp ? "on" : "off"); if (g_menuOpen) MenuRedraw(); else ShowMessage(g_fp ? L"First person: ON" : L"First person: OFF", 2.0); }
         f2p = f2;
         if (!runSince) runSince = now;
         // build 108: automatic recentre (AutoRecenter=1): 1, 3 and 6 s after the session starts, and 0.5 s after the game's
@@ -1119,7 +1314,7 @@ static void OnPresentLocked(IDirect3DDevice9* dev) {
         static long lastNu; bool fresh = nu != lastNu; lastNu = nu;
         XrCompositionLayerQuad q{ XR_TYPE_COMPOSITION_LAYER_QUAD };
         XrCompositionLayerProjection pl{ XR_TYPE_COMPOSITION_LAYER_PROJECTION }; XrCompositionLayerProjectionView pv[2] = { { XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW }, { XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW } };
-        const XrCompositionLayerBaseHeader* layers[3];
+        const XrCompositionLayerBaseHeader* layers[5];
         XrCompositionLayerQuad uq{ XR_TYPE_COMPOSITION_LAYER_QUAD };
         XrFrameEndInfo ei{ XR_TYPE_FRAME_END_INFO }; ei.displayTime = g_fs.predictedDisplayTime; ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
         if (g_fs.shouldRender && copied) {
@@ -1214,6 +1409,7 @@ static void OnPresentLocked(IDirect3DDevice9* dev) {
         t2 = Ms();
         SaveLayers(ei);   // build 077: for the keep-alive frames
         if (g_fs.shouldRender) if (const XrCompositionLayerBaseHeader* nl = NoticeLayer()) { layers[ei.layerCount++] = nl; ei.layers = layers; }
+        if (g_fs.shouldRender) if (const XrCompositionLayerBaseHeader* ml = MenuLayer()) { layers[ei.layerCount++] = ml; ei.layers = layers; }
         vkb::D3D11ReleaseAll();   // build 071: keyed-mutex mode - pictures back to Vulkan
         diag::Step("present: xrEndFrame");
         Ok(p_xrEndFrame(g_sess, &ei), "xrEndFrame");

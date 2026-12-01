@@ -13,7 +13,9 @@ void Shutdown();
 void ConfigureTracking(const wchar_t* ini);
 // build 108 first person: the game camera's look-at target in the world (proxy.cpp finds it each frame)
 void SetFpEye(const float* target, bool valid);
-void FpEyeAdjust(float* rightUpFwd);   // build 144: the player's eye offset from the menu, game units (cm)
+void FpEyeAdjust(float* rightUpFwd);
+// build 148: the VR menu's first-person settings
+void FpHeadCut(float* halfWidth, float* front, float* depth); bool FpTurnBodyOn(); bool FpHideBackOn(); float FpSmoothSec();   // build 144: the player's eye offset from the menu, game units (cm)
 bool FirstPerson();
 bool FpClipPlane(float* plane4);
 bool FpNearPlane(float* plane4);   // build 140: own body closer than FpNear to the eye is cut (hair, large heads)

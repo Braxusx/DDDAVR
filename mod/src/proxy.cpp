@@ -691,7 +691,7 @@ static void FpTurnSkeletons(float* tex, int rows, int ti) {
     const int rws = rows < 16 ? rows : 16; memcpy(sp.tex, tex, (size_t)rws * 16384); sp.rows = rws; sp.seq = now; sp.owner = g_btCur; sp.nEq = nEq; for (int i = 0; i < nEq; i++) { sp.eq[i] = eq[i].idx; sp.eqHead[i] = eq[i].head; }
     float* st = (float*)sp.tex;
     float lx, lz;
-    if (g_fpTurn && g_turnPath >= 60.0f && dxr::FpLookDir(&lx, &lz)) {
+    if (dxr::FpTurnBodyOn() && g_turnPath >= 60.0f && dxr::FpLookDir(&lx, &lz)) {
         const float fx = st[2], fz = st[10], fl = sqrtf(fx * fx + fz * fz);   // player bone 0, packed +z = forward
         if (fl > 20) {
             float dd = atan2f(lx, lz) - atan2f(fx, fz); while (dd > 3.14159265f) dd -= 6.2831853f; while (dd < -3.14159265f) dd += 6.2831853f;
@@ -790,7 +790,6 @@ static void BtUnlock(IDirect3DTexture9* t) {
     e->locked = false; InterlockedIncrement(&g_dgUnlock);
     if (!g_fpWantBones || !e->bits) return;
     memcpy(g_plBone0Raw, e->bits, 48);
-    if (g_fpTurn < 0) g_fpTurn = GetPrivateProfileIntW(L"VR", L"FpTurnBody", 1, g_ini);
     const Snap* before = g_snapNew; g_btCur = t;
     if (g_fpQok) FpTurnSkeletons((float*)e->bits, e->rows < 16 ? e->rows : 16, 0);
     const Snap* sn2 = g_snapNew; const bool made = sn2 && sn2->ready && sn2->owner == t && sn2->seq == g_camSeq && (sn2 != before || true);
@@ -999,8 +998,7 @@ static int FpClipPre(IDirect3DDevice9* d) {
     float J[3], U[3], F[3];
     if (!player) {
         // build 119: equipment carried by the player is not drawn behind the chest's back plane - hidden on the back, shown in the hands
-        if (g_fpHideBack < 0) g_fpHideBack = GetPrivateProfileIntW(L"VR", L"FpHideBack", 1, g_ini);
-        if (!g_fpHideBack || !g_fpQok || !FpHeadFrame(pb[15], J, U, F)) return rc;
+        if (!dxr::FpHideBackOn() || !g_fpQok || !FpHeadFrame(pb[15], J, U, F)) return rc;
         const float* C = pb[13]; float cf[3] = { C[2], C[6], C[10] }; const float cl = sqrtf(cf[0] * cf[0] + cf[1] * cf[1] + cf[2] * cf[2]);   // chest forward
         if (cl > 20) { cf[0] /= cl; cf[1] /= cl; cf[2] /= cl; } else memcpy(cf, F, 12);
         const float w[4] = { cf[0], cf[1], cf[2], -(cf[0] * J[0] + cf[1] * J[1] + cf[2] * J[2]) + 6.0f }; float cp[4];
@@ -1017,11 +1015,10 @@ static int FpClipPre(IDirect3DDevice9* d) {
         float X[3] = { U[1] * F[2] - U[2] * F[1], U[2] * F[0] - U[0] * F[2], U[0] * F[1] - U[1] * F[0] };
         { const float t[3] = { U[0], U[1], U[2] }; memcpy(U, X, 12); memcpy(X, t, 12); }   // U = up, X = side
         // build 147: box sizes to try (Ctrl+F11): half width, reach in front of the head joint, and how far below the joint the neck cut is
-        static const float kBox[5][3] = { { 13, 17, 4 }, { 18, 22, 10 }, { 23, 26, 16 }, { 28, 30, 22 }, { 35, 35, 30 } };
-        const int bs = g_fpBoxSize < 0 || g_fpBoxSize > 4 ? 0 : g_fpBoxSize;
-        const float Pn[3] = { J[0] - U[0] * kBox[bs][2], J[1] - U[1] * kBox[bs][2], J[2] - U[2] * kBox[bs][2] };
+        // build 148: the size and depth are the menu's (Hidden head and hair area)
+        float hw, hf, hd; dxr::FpHeadCut(&hw, &hf, &hd);
+        const float Pn[3] = { J[0] - U[0] * hd, J[1] - U[1] * hd, J[2] - U[2] * hd };
         const float un = U[0] * Pn[0] + U[1] * Pn[1] + U[2] * Pn[2], xj = X[0] * J[0] + X[1] * J[1] + X[2] * J[2], fj = F[0] * J[0] + F[1] * J[1] + F[2] * J[2];
-        const float hw = kBox[bs][0], hf = kBox[bs][1];   // half width of the box, and how far it reaches in front of the head joint
         const float wA[4] = { -U[0], -U[1], -U[2], un }, wUp[4] = { U[0], U[1], U[2], -un };
         const float wR[4] = { X[0], X[1], X[2], -xj - hw }, wL[4] = { -X[0], -X[1], -X[2], xj - hw };          // side >= hw / side <= -hw
         const float wRi[4] = { -X[0], -X[1], -X[2], xj + hw }, wLi[4] = { X[0], X[1], X[2], -xj + hw };       // |side| <= hw
@@ -2103,10 +2100,6 @@ static void FullRectTick() {
     static bool prev; bool k = g_devKeys && ctrl && (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
     static bool prev10; bool k10 = g_devKeys && ctrl && (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
     static bool prev9; bool k9 = g_devKeys && !ctrl && (GetAsyncKeyState(VK_F9) & 0x8000) != 0;   // build 031: UI hide test (tiny dot)
-    {   static bool prevH; const bool kh = ctrl && (GetAsyncKeyState(VK_F11) & 0x8000) != 0;   // build 142 test, not behind DevKeys
-        if (kh && !prevH) { static const wchar_t* nm[5] = { L"Head box 1: 26 wide, 17 in front, neck 4 down (cm)", L"Head box 2: 36 wide, 22 in front, neck 10 down", L"Head box 3: 46 wide, 26 in front, neck 16 down", L"Head box 4: 56 wide, 30 in front, neck 22 down", L"Head box 5: 70 wide, 35 in front, neck 30 down" };
-            g_fpBoxSize = (g_fpBoxSize + 1) % 5; dxr::ShowMessage(nm[g_fpBoxSize], 3.0); Log("fp: head box test (Ctrl+F11): size %d", g_fpBoxSize + 1); }
-        prevH = kh; }
     if (k9 && !prev9) { static const char* nm[] = { "off", "hide depth-tested UI (world markers)", "hide world-anchored UI (c4.z)" }; g_uiHideMode = (g_uiHideMode + 1) % 3; Log("ui hide test (F9): %d = %s", g_uiHideMode, nm[g_uiHideMode]); }
     prev9 = k9;
     static bool prevF10; bool kf10 = !ctrl && (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
@@ -2216,7 +2209,7 @@ static void FpFindTarget(void* cam, const float* V, const float* P) {
                                             if (vv > 4.0f && vv < 2500.0f) { float c = (g_fpLagD[0] * vstep[0] + g_fpLagD[1] * vstep[1] + g_fpLagD[2] * vstep[2]) / vv; if (c > 2) c = 2; if (c < -2) c = -2; (void)c; lag = 0; } }
                                         {   // build 118: the head's bob and sway over the body are smoothed (FpSmooth seconds; the walk and run
                                             // cycles shook the view); the body's own travel and the lead are not
-                                            static float tau = -1; if (tau < 0) { wchar_t b2[32]; GetPrivateProfileStringW(L"VR", L"FpSmooth", L"0.30", b2, 32, g_ini); tau = (float)_wtof(b2); if (tau < 0) tau = 0; if (tau > 2) tau = 2; Log("fp: head motion smoothing %.2f s", tau); }
+                                            const float tau = dxr::FpSmoothSec();   // build 148: from the menu
                                             static float os[3]; static double lastMs; const double ms = NowMs(); const double dt = (ms - lastMs) * 0.001; lastMs = ms;
                                             float o[3] = { e[0] - rp[0], e[1] - rp[1], e[2] - rp[2] };
                                             if (tau <= 0.001f || dt <= 0 || dt > 0.5) memcpy(os, o, 12);
