@@ -1,0 +1,2 @@
+// common controls 6 for the start-up messages (startup.cpp); resource id 2 = manifest for a dll
+2 24 "d3d9.manifest"

@@ -201,6 +201,8 @@ ID3D11ShaderResourceView* Evaluate(ID3D11Device* dev, ID3D11DeviceContext* ctx, 
         fc2vr::dlss::StartParams sp; sp.hostExe = exe; sp.dataDir = g_dir;
         sp.log = [](int lvl, const char* line) { Log("%s%s", lvl == 2 ? "ERROR " : lvl == 1 ? "warning " : "", line); };
         if (GetFileAttributesW(exe) == INVALID_FILE_ATTRIBUTES) { Log("dlss: %ls not found - DLSS off", exe); g_failed = true; return nullptr; }
+        wchar_t ngx[MAX_PATH]; _snwprintf(ngx, MAX_PATH, L"%ls\\nvngx_dlss.dll", g_dir);   // build 158: the usual reason, said plainly
+        if (GetFileAttributesW(ngx) == INVALID_FILE_ATTRIBUTES) { Log("dlss: %ls is missing (use \"Reinstall / update\" in the launcher) - DLSS off", ngx); g_failed = true; return nullptr; }
         if (!g_client.start(dev, sp, why, sizeof why)) { Log("dlss: the helper did not start: %s - DLSS off", why); g_failed = true; return nullptr; }
         g_started = true;
     }

@@ -5,6 +5,7 @@
 // Frame loop runs inside the game's Present (render thread): xrWaitFrame paces the game to the headset rate.
 #include "xr.h"
 #include "log.h"
+#include "startup.h"
 #include "diag.h"
 #include "vkbridge.h"
 #include "dlss_dd.h"
@@ -103,6 +104,7 @@ static bool LoadLoader() {
     if (g_loader) return true;
     wchar_t p[MAX_PATH]; wcscpy(p, g_dir); wcscat(p, L"openxr_loader.dll");
     SetEnvironmentVariableA("DISABLE_XR_APILAYER_reshade_1", "1");
+    vrstart::SwitchOffLayers();   // build 158: every known bad add-on, by its own switch
     g_loader = LoadLibraryW(p);
     if (!g_loader) { Log("xr: cannot load %ls (error %lu) - copy the 32-bit openxr_loader.dll next to d3d9.dll", p, GetLastError()); return false; }
     p_xrGetInstanceProcAddr = (PFN_xrGetInstanceProcAddr)GetProcAddress(g_loader, "xrGetInstanceProcAddr");
@@ -141,6 +143,7 @@ static void Teardown() {
     Rel(g_c11); Rel(g_d11); g_running = false; g_state = XR_SESSION_STATE_UNKNOWN; g_placed = false;
 }
 
+static XrResult g_lastXr;   // build 158: why the headset is not there (for the message to the player)
 static bool InitInstance() {
     if (!LoadLoader()) { g_dead = true; return false; }
     const char* exts[] = { XR_KHR_D3D11_ENABLE_EXTENSION_NAME };
@@ -149,7 +152,10 @@ static bool InitInstance() {
     ici.applicationInfo.applicationVersion = 22; ici.applicationInfo.apiVersion = XR_API_VERSION_1_0;
     ici.enabledExtensionCount = 1; ici.enabledExtensionNames = exts;
     diag::Scope _ds("xr: xrCreateInstance (OpenXR runtime start)");
-    XrResult cr = p_xrCreateInstance(&ici, &g_inst);
+    if (g_lastXr == -36) vrstart::SwitchOffLayers();   // build 158: the last try failed on a broken add-on
+    vrstart::InstanceStarting();
+    XrResult cr = p_xrCreateInstance(&ici, &g_inst); g_lastXr = cr;
+    vrstart::InstanceDone();
     if (XR_FAILED(cr)) {
         std::wstring src; xrprobe::Runtime a = xrprobe::Active32(&src), b = xrprobe::Active64();
         Log("xr: runtime for this 32-bit game (%s): %s -> %s (%s)", xrprobe::N(src).c_str(), a.json.empty() ? "(none)" : xrprobe::N(a.json).c_str(),
@@ -252,7 +258,7 @@ static void Poll() {
             Log("xr: session state %d", (int)g_state);
             if (g_state == XR_SESSION_STATE_READY) {
                 XrSessionBeginInfo bi{ XR_TYPE_SESSION_BEGIN_INFO }; bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
-                if (Ok(p_xrBeginSession(g_sess, &bi), "xrBeginSession")) g_running = true;
+                if (Ok(p_xrBeginSession(g_sess, &bi), "xrBeginSession")) { g_running = true; vrstart::VrStarted(); }
             } else if (g_state == XR_SESSION_STATE_STOPPING) { p_xrEndSession(g_sess); g_running = false; }
             else if (g_state == XR_SESSION_STATE_EXITING || g_state == XR_SESSION_STATE_LOSS_PENDING) { g_running = false; g_dead = true; }
         } else if (ev.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) { g_running = false; g_dead = true; }
@@ -1227,14 +1233,14 @@ static void OnPresentLocked(IDirect3DDevice9* dev) {
     if (!g_sess) {
         if (now < g_nextTry) return;
         g_nextTry = now + 5000;
-        if (!InitInstance()) { Teardown(); return; }
+        if (!InitInstance()) { if (g_dead) vrstart::VrFailed("OpenXR setup"); else vrstart::VrWaiting((int)g_lastXr); Teardown(); return; }
     }
     Poll();
     if (!g_running) { g_frameOpen = false; return; }
     IDirect3DSurface9* bb = nullptr;
     if (FAILED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) || !bb) return;
     D3DSURFACE_DESC bd; bb->GetDesc(&bd);
-    if (!g_sc && !InitTargets(dev, bd.Width, bd.Height)) { bb->Release(); Teardown(); g_dead = true; return; }
+    if (!g_sc && !InitTargets(dev, bd.Width, bd.Height)) { bb->Release(); Teardown(); g_dead = true; vrstart::VrFailed("picture targets"); return; }
     // keys: F6 tracking <-> screen, F7 recentre (screen and tracking)
     {   static bool f6p, f7p; static double runSince; static bool autoDone;
         bool f6 = (GetAsyncKeyState(VK_F6) & 0x8000) != 0, f7 = (GetAsyncKeyState(VK_F7) & 0x8000) != 0;

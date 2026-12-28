@@ -1,4 +1,6 @@
 // game.cpp - see game.h
+#include "../../common/vrsetup.h"
+#include "../../common/xr_layers.h"
 #include "game.h"
 #include "zip.h"
 #include "payload_ids.h"
@@ -224,6 +226,23 @@ std::vector<Game> FindGames() {
     return out;
 }
 
+// ---------------------------------------------------------------- the mod's files
+struct PayloadFile { int id; const wchar_t* rel; bool vital; };   // vital: the mod doesn't work properly without it
+static const PayloadFile kFiles[] = {
+    { IDR_D3D9, L"d3d9.dll", false }, { IDR_OPENXR, L"openxr_loader.dll", true }, { IDR_DXVK, L"d3d9_dxvk.dll", true }, { IDR_DXVK_LIC, L"ddda_vr_mods\\dxvk_license.txt", false },
+    { IDR_DLSS_HOST, L"ddda_vr_dlss\\ddda_vr_dlss64.exe", true }, { IDR_NGX_DLSS, L"ddda_vr_dlss\\nvngx_dlss.dll", true },
+    { IDR_LIC_NVIDIA, L"ddda_vr_dlss\\NVIDIA-RTX-SDKs-License.txt", false }, { IDR_LIC_NOTICES, L"ddda_vr_dlss\\NOTICES.txt", false },   // 0.8.5: NVIDIA's licence and the notices travel with nvngx_dlss.dll
+};
+static uint64_t PayloadSize(int id) {   // the unpacked size stands in the packed file's header: nothing is unpacked for it
+    HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(id), (LPCWSTR)RT_RCDATA); HGLOBAL g = r ? LoadResource(nullptr, r) : nullptr;
+    const uint8_t* p = g ? (const uint8_t*)LockResource(g) : nullptr; uint64_t n = 0;
+    if (p && SizeofResource(nullptr, r) >= 13) memcpy(&n, p + 5, 8);
+    return n;
+}
+static uint64_t FileSize(const std::wstring& p) {
+    WIN32_FILE_ATTRIBUTE_DATA a; return GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &a) ? ((uint64_t)a.nFileSizeHigh << 32 | a.nFileSizeLow) : ~0ull;
+}
+
 // ---------------------------------------------------------------- state
 static const wchar_t* kRecord = L"ddda_vr_install.txt";
 static const wchar_t* kBackup = L"d3d9.dll.ddda-vr-backup";
@@ -236,7 +255,8 @@ State Check(const Game& g) {
     bool dll = Exists(Join(g.root, L"d3d9.dll"));
     bool ours = dll && (hasRec || SameAsBlob(Join(g.root, L"d3d9.dll"), Payload(IDR_D3D9)) || Exists(Join(g.root, L"ddda_vr.log")));
     s.installed = ours;
-    s.outdated = ours && hasRec && !SameAsBlob(Join(g.root, L"d3d9.dll"), Payload(IDR_D3D9));
+    s.outdated = ours && !SameAsBlob(Join(g.root, L"d3d9.dll"), Payload(IDR_D3D9));
+    if (ours) for (const auto& f : kFiles) if (f.vital && FileSize(Join(g.root, f.rel)) != PayloadSize(f.id)) { s.incomplete = true; s.missing.push_back(Narrow(f.rel)); }   // 0.8.7
     s.foreignD3d9 = dll && !ours;
     s.backupPresent = Exists(Join(g.root, kBackup));
     s.iniExists = Exists(IniPath(g));
@@ -244,50 +264,33 @@ State Check(const Game& g) {
     bool denied = false; if (!CanWrite(g.root, denied) && denied && !IsElevated()) s.needsElevation = true;
     return s;
 }
-bool GameRunning() {
+static bool ProcessRunning(const wchar_t* exe) {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); if (snap == INVALID_HANDLE_VALUE) return false;
     PROCESSENTRY32W pe{ sizeof pe }; bool r = false;
-    for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) if (!_wcsicmp(pe.szExeFile, L"DDDA.exe")) { r = true; break; }
+    for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) if (!_wcsicmp(pe.szExeFile, exe)) { r = true; break; }
     CloseHandle(snap); return r;
 }
 
+bool GameRunning() { return ProcessRunning(L"DDDA.exe"); }
 static std::string ErrText(DWORD e);
 // ---------------------------------------------------------------- 0.8.1: the game's own config.ini
-static std::wstring GameConfigPath() {
+std::wstring GameConfigPath() {
     wchar_t* p = nullptr; std::wstring d;
     if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &p))) d = Join(p, L"CAPCOM\\DRAGONS DOGMA DARK ARISEN\\config.ini");
     CoTaskMemFree(p);
     return d;
 }
-static std::wstring CfgGet(const std::wstring& path, const wchar_t* sec, const wchar_t* key) {
-    wchar_t b[128] = L""; GetPrivateProfileStringW(sec, key, L"", b, 128, path.c_str()); return b;
-}
-GameConfig CheckGameConfig() {
-    GameConfig c; std::wstring p = GameConfigPath();
-    if (p.empty() || !Exists(p)) return c;
-    c.found = true;
-    if (_wcsicmp(CfgGet(p, L"DISPLAY", L"VSYNC").c_str(), L"OFF")) c.issues.push_back("V-Sync is on (needs Off)");
-    if (_wcsicmp(CfgGet(p, L"DISPLAY", L"FullScreen").c_str(), L"OFF")) c.issues.push_back("Screen mode is fullscreen (needs Windowed)");
-    std::wstring fps = CfgGet(p, L"GRAPHICS", L"MaxFPS"); double f = fps.empty() ? 0 : _wtof(fps.c_str());
-    if (f > 0 && f < 61) { char t[96]; snprintf(t, sizeof t, "Frame rate is capped at %.0f (needs Variable)", f); c.issues.push_back(t); }
-    std::wstring vr = CfgGet(p, L"GRAPHICS", L"ViewRange");
-    if (!vr.empty() && _wcsicmp(vr.c_str(), L"FARTHEST")) c.issues.push_back("View Range is not Farthest");
+static bool DlssOn(const Game& g) { return g.valid && IniGet(g, L"Dlss", L"1") != L"0"; }
+GameConfig CheckGameConfig(const Game& g) {
+    GameConfig c; vrsetup::Settings s = vrsetup::CheckSettings(GameConfigPath(), DlssOn(g));
+    c.found = s.found; for (const auto& i : s.issues) c.issues.push_back(Narrow(i.text));
     return c;
 }
-bool FixGameConfig(std::string& err) {
+bool FixGameConfig(const Game& g, std::string& err) {
     if (GameRunning()) { err = "Close the game first; it rewrites its settings when it quits."; return false; }
-    std::wstring p = GameConfigPath();
-    if (p.empty() || !Exists(p)) { err = "The game's config.ini wasn't found. Start the game once without VR, then try again."; return false; }
-    std::wstring bak = p.substr(0, p.size() - 4) + L"_before_vr_mod.ini";
-    if (!Exists(bak) && !CopyFileW(p.c_str(), bak.c_str(), TRUE)) { err = "Couldn't back up config.ini: " + ErrText(GetLastError()); return false; }
-    bool ok = WritePrivateProfileStringW(L"DISPLAY", L"VSYNC", L"OFF", p.c_str()) && WritePrivateProfileStringW(L"DISPLAY", L"FullScreen", L"OFF", p.c_str());
-    std::wstring fps = CfgGet(p, L"GRAPHICS", L"MaxFPS"); double f = fps.empty() ? 0 : _wtof(fps.c_str());
-    if (ok && f > 0 && f < 61) ok = WritePrivateProfileStringW(L"GRAPHICS", L"MaxFPS", L"150.000000", p.c_str());
-    std::wstring vr = CfgGet(p, L"GRAPHICS", L"ViewRange");
-    if (ok && !vr.empty() && _wcsicmp(vr.c_str(), L"FARTHEST")) ok = WritePrivateProfileStringW(L"GRAPHICS", L"ViewRange", L"FARTHEST", p.c_str());
-    if (!ok) { err = "Couldn't write config.ini: " + ErrText(GetLastError()); return false; }
-    Log("game settings fixed in %s (backup %s)", Narrow(p).c_str(), Narrow(bak).c_str());
-    return true;
+    std::wstring e; bool ok = vrsetup::FixSettings(GameConfigPath(), DlssOn(g), e);
+    if (ok) Log("game settings fixed and verified in %s", Narrow(GameConfigPath()).c_str()); else { err = Narrow(e); Log("game settings not fixed: %s", err.c_str()); }
+    return ok;
 }
 
 // ---------------------------------------------------------------- OpenXR runtime
@@ -315,12 +318,6 @@ Runtime ActiveRuntime() {
 }
 
 // ---------------------------------------------------------------- install / uninstall
-struct PayloadFile { int id; const wchar_t* rel; };
-static const PayloadFile kFiles[] = {
-    { IDR_D3D9, L"d3d9.dll" }, { IDR_OPENXR, L"openxr_loader.dll" }, { IDR_DXVK, L"d3d9_dxvk.dll" }, { IDR_DXVK_LIC, L"ddda_vr_mods\\dxvk_license.txt" },
-    { IDR_DLSS_HOST, L"ddda_vr_dlss\\ddda_vr_dlss64.exe" }, { IDR_NGX_DLSS, L"ddda_vr_dlss\\nvngx_dlss.dll" },
-    { IDR_LIC_NVIDIA, L"ddda_vr_dlss\\NVIDIA-RTX-SDKs-License.txt" }, { IDR_LIC_NOTICES, L"ddda_vr_dlss\\NOTICES.txt" },   // 0.8.5: NVIDIA's licence and the notices travel with nvngx_dlss.dll
-};
 static void Add(Report& r, char kind, const std::string& text) { r.lines.push_back(std::string(1, kind) + " " + text); Log("%c %s", kind, text.c_str()); if (kind == 'x') r.ok = false; }
 static std::string ErrText(DWORD e) {
     wchar_t* m = nullptr; FormatMessageW(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, e, 0, (LPWSTR)&m, 0, nullptr);
@@ -470,7 +467,7 @@ Report Uninstall(const Game& g, bool deleteIni) {
     if (s.installed || Exists(Join(g.root, kRecord))) { if (!del(L"d3d9.dll")) return r; }
     else if (Exists(Join(g.root, L"d3d9.dll"))) Add(r, '!', "d3d9.dll belongs to another mod and was left in place");
     for (const auto& f : kFiles) if (f.id != IDR_D3D9 && !del(f.rel)) return r;
-    for (const wchar_t* f : { L"ddda_vr_mods\\bbsrpg_core_noglow.arc", L"ddda_vr_mods\\bbsrpg_core_noglow_gog.arc", L"ddda_vr_dlss\\ddda_vr_dlss64.log", L"ddda_vr.log", L"ddda_vr_hang.dmp", L"ddda_vr_crash.dmp" }) if (!del(f)) return r;
+    for (const wchar_t* f : { L"ddda_vr_mods\\bbsrpg_core_noglow.arc", L"ddda_vr_mods\\bbsrpg_core_noglow_gog.arc", L"ddda_vr_dlss\\ddda_vr_dlss64.log", L"ddda_vr_starting.txt", L"ddda_vr.log", L"ddda_vr_hang.dmp", L"ddda_vr_crash.dmp" }) if (!del(f)) return r;
     RemoveDirectoryW(Join(g.root, L"ddda_vr_dlss").c_str()); RemoveDirectoryW(Join(g.root, L"ddda_vr_mods").c_str());   // only if empty
     Add(r, '+', "Mod files removed");
     if (s.backupPresent) {
@@ -534,6 +531,13 @@ Report RunOperation(const Game& g, const char* op, bool deleteIni) {
 
 // ---------------------------------------------------------------- launch
 bool Launch(const Game& g, std::string& err) {
+    if (GameRunning()) { err = "Dragon's Dogma is already running."; return false; }
+    if (g.store == StoreSteam && !ProcessRunning(L"steam.exe")) {   // 0.8.7: without Steam the exe only shows an error; Steam's own link starts both
+        Log("launch: Steam isn't running, starting the game through it");
+        if ((INT_PTR)ShellExecuteW(nullptr, L"open", L"steam://rungameid/367500", nullptr, nullptr, SW_SHOWNORMAL) > 32) return true;
+        Log("launch: the Steam link didn't open (error %lu)", GetLastError());
+        err = "Steam isn't running. Start Steam, wait until its window opens, then click PLAY again."; return false;
+    }
     std::wstring exe = Join(g.root, L"DDDA.exe");
     std::wstring cmd = L"\"" + exe + L"\"";
     STARTUPINFOW si{ sizeof si }; PROCESS_INFORMATION pi{};
@@ -569,6 +573,11 @@ std::wstring CollectLogs(const Game& g, std::string& err) {
     info += "Game: " + Narrow(g.root) + " (" + StoreName(g.store) + ", exe " + (g.build == BuildSteam ? "Steam" : g.build == BuildGog ? "GOG" : "unknown") + ")\r\n";
     State s = Check(g);
     info += "Mod installed: " + std::string(s.installed ? "yes " + s.installedVersion : "no") + ", other d3d9.dll: " + (s.foreignD3d9 ? "yes" : "no") + "\r\n";
+    for (const auto& f : kFiles) {   // 0.8.7: what is really there, for reports from installs copied by hand
+        uint64_t n = FileSize(Join(g.root, f.rel)); info += "File " + Narrow(f.rel) + ": " + (n == ~0ull ? "MISSING" : std::to_string(n) + " bytes" + (n == PayloadSize(f.id) ? "" : " (this launcher's has " + std::to_string(PayloadSize(f.id)) + ")")) + "\r\n"; }
+    { xrprobe::Runtime r32 = xrprobe::Active32(); info += "32-bit OpenXR runtime (the one this game uses): " + (r32.json.empty() ? std::string("none") : Narrow(r32.json)) + " (" + xrprobe::BitsText(r32.bits) + ")\r\n"; }
+    { xrlayers::Choices c(IniPath(g)); for (const auto& l : xrlayers::scan()) info += l.describe(c) + "\r\n"; }
+    info += "Game settings: " + Narrow(vrsetup::CheckSettings(GameConfigPath(), DlssOn(g)).summary) + "\r\n";
     z.Add("system-info.txt", info.data(), info.size());
     auto addFile = [&](const std::wstring& path, const std::string& nm) { std::string d; if (ReadFileAll(path, d)) z.Add(nm, d.data(), d.size()); };
     if (g.valid) {
@@ -576,6 +585,7 @@ std::wstring CollectLogs(const Game& g, std::string& err) {
         addFile(Join(g.root, L"ddda_vr_dlss\\ddda_vr_dlss64.log"), "ddda_vr_dlss64.log");
     }
     addFile(Join(PrefsDir(), L"launcher.log"), "launcher.log");
+    addFile(GameConfigPath(), "game-config.ini");   // 0.8.7
     if (!z.Close()) { err = "Writing the zip failed."; return {}; }
     return zipPath;
 }

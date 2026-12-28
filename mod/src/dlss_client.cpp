@@ -202,7 +202,7 @@ bool Client::start(ID3D11Device* dev, const StartParams& sp, char* why, size_t c
             put(why, cap, "NGX refused on %s (0x%08X, DLSS available %d, needs driver %u.%u or newer)", ack.adapter,
                 ack.ngxResult, ack.dlssAvailable, ack.driverMin[0], ack.driverMin[1]);
         else
-            put(why, cap, "NGX refused on %s (0x%08X, DLSS available %d) - DLSS needs an NVIDIA RTX GPU", ack.adapter,
+            put(why, cap, "NGX refused on %s (0x%08X, DLSS available %d) - no RTX graphics card, an old driver or a blocked nvngx_dlss.dll", ack.adapter,
                 ack.ngxResult, ack.dlssAvailable);
         stop(); return false;
     }

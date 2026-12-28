@@ -23,6 +23,8 @@ struct State {
     bool iniExists = false;
     bool needsElevation = false;
     bool outdated = false;        // installed files differ from the ones this launcher carries
+    bool incomplete = false;      // 0.8.7: files of the mod are missing or damaged (antivirus, copied by hand)
+    std::vector<std::string> missing;
     bool noGlowArc = false;       // ddda_vr_mods\bbsrpg_core_noglow*.arc present
     std::string installedVersion;
 };
@@ -44,7 +46,8 @@ const char* StoreName(Store s);
 Report Install(const Game& g);
 Report Uninstall(const Game& g, bool deleteIni);
 Report RunOperation(const Game& g, const char* op, bool deleteIni);
-bool Launch(const Game& g, std::string& err);
+bool Launch(const Game& g, std::string& err);   // through Steam when Steam isn't running yet
+std::wstring GameConfigPath();
 
 // the active OpenXR runtime (Windows registry + its manifest)
 struct Runtime { bool found = false; std::string name, manifest; };
@@ -66,11 +69,11 @@ extern const char* kModVersion;
 std::wstring CollectLogs(const Game& g, std::string& err);
 
 // 0.8.1: the game's own settings the VR mod needs (%LOCALAPPDATA%\CAPCOM\DRAGONS DOGMA DARK ARISEN\config.ini)
-struct GameConfig {
+struct GameConfig {   // checked and fixed by common/vrsetup.h, the same code the mod uses at its own start
     bool found = false;               // the game has written its config (it has run at least once)
     std::vector<std::string> issues;  // what is set wrong, in plain words
 };
-GameConfig CheckGameConfig();
-bool FixGameConfig(std::string& err);   // V-Sync off, windowed, variable frame rate, View Range Farthest (backs up once)
+GameConfig CheckGameConfig(const Game& g);
+bool FixGameConfig(const Game& g, std::string& err);
 
 } // namespace ddda

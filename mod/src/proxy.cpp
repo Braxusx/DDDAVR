@@ -11,6 +11,7 @@
 #include <math.h>
 #include "MinHook.h"
 #include "log.h"
+#include "startup.h"
 #include "diag.h"
 #include "xr.h"
 #include "dlss_dd.h"
@@ -213,6 +214,10 @@ static Stats g_s;
 static long g_fDraws, g_fRts, g_fScenes, g_fVsc;
 static double g_lastPresentEnd, g_winStart, g_startMs;
 static DWORD g_presentTid, g_devTid;
+// build 158: overlays (Steam's or NVIDIA's frame counter ...) draw through this same device from inside Present, after the mod has
+// closed its HUD layer for the frame. Nothing of theirs may touch the HUD state. The render thread may be busy meanwhile: per thread.
+static volatile DWORD g_presentIn;
+static inline bool InOverlay() { return g_presentIn && g_presentIn == GetCurrentThreadId(); }
 
 // GPU timing: timestamp at frame start and end, read back 3 frames later
 enum { RING = 4 };
@@ -411,7 +416,11 @@ static HRESULT STDMETHODCALLTYPE hkPresent(IDirect3DDevice9* d, const RECT* a, c
     double t0 = NowMs(); g_s.xrMs += t0 - tx;
     if (g_firstScene > 0) { g_s.submitMs += t0 - g_firstScene; g_firstScene = 0; }
     diag::Step("present: Direct3D Present (driver)");
+    const long sc0 = g_fScenes, dr0 = g_fDraws;
+    g_presentIn = GetCurrentThreadId();
     HRESULT hr = oPresent(d, a, b, w, r);
+    g_presentIn = 0;
+    if (g_fDraws != dr0) { static long k; if (k++ == 0) Log("overlay: another program draws on the game's picture inside Present (%ld draws, %ld scenes) - kept away from the HUD layer", g_fDraws - dr0, g_fScenes - sc0); }
     diag::Step("main: game code (outside the mod)");
     double t1 = NowMs();
     EndOfFrameStats(t1 - t0);
@@ -1197,7 +1206,14 @@ static bool MovieBar(D3DPRIMITIVETYPE t, UINT first, UINT prims) {   // a 1280 x
 static inline bool UiPreDrawX(IDirect3DDevice9* d);
 static inline bool UiPreDraw(IDirect3DDevice9* d) { bool u = UiPreDrawX(d); g_uiLast = u; return u; }   // build 080: remembered for the capture
 static inline bool UiPreDrawX(IDirect3DDevice9* d) {
-    if (!g_uiArmed || !g_curRT0) return false;
+    if (!g_uiArmed || !g_curRT0 || InOverlay()) return false;
+    // build 158: only a draw of the interface may open the HUD layer. If something armed it too early, the first full-size draws are
+    // the game's depth pass: it would land on the HUD panel (yellow and pink bands) and the real HUD in the scene.
+    if (!g_uiActive && !(g_curVSF & (VSF_GUI | VSF_PRIM)) && g_rtW == g_uiW && g_rtH == g_uiH) {
+        DWORD z = 0, zw = 0; d->GetRenderState(D3DRS_ZENABLE, &z); d->GetRenderState(D3DRS_ZWRITEENABLE, &zw);
+        if (z && zw) { g_uiArmed = false; LOG_FIRST(4, "ui: HUD layer was armed before the scene was drawn (replay %d) - disarmed, the scene keeps its own target", g_replay); return false; }
+        LOG_FIRST(4, "ui: HUD layer opened by a draw without the interface's shader (replay %d)", g_replay);
+    }
     if (g_replay == 1) {   // right-eye replay: the UI layer was already drawn in the left replay - skip UI draws
         if (!g_uiActive) { if (g_rtW != g_uiW || g_rtH != g_uiH) return false; g_uiScene = g_curRT0; g_uiActive = true; }
         if (g_curRT0 != g_uiScene) return false;
@@ -1438,6 +1454,7 @@ static void __fastcall hkDraw(void* self, void* edx) {   // BbsRpg 0xdab480: the
         }
         DiagReplayStart(self, 0, i0);
     }
+    if (g_uiArmed || g_uiActive) { LOG_FIRST(4, "ui: HUD layer was still armed from outside the frame - cleared"); g_uiArmed = g_uiActive = false; g_uiScene = nullptr; }   // build 158
     GpuReplayMark(dev, 0);
     dxr::SyncSetEye(0); g_replay = 0; oDraw(self, edx);
     DepthEncode(dev, 0);
@@ -1911,7 +1928,7 @@ static HRESULT STDMETHODCALLTYPE hkVSC(IDirect3DDevice9* d, UINT r, const float*
     if (f) for (UINT i = 0; i < n && r + i < 16; i++) memcpy(g_vsShadow[r + i], f + i * 4, 16);
     if ((g_fpProbe || g_fpHideOn) && f && r < 64) for (UINT i = 0; i < n && r + i < 64; i++) memcpy(g_vsLow[r + i], f + i * 4, 16);   // build 110
     if (g_replay < 0) dxr::NoteVsConstants(f, n);   // build 056: the synchronous replays know their camera
-    if (f && r <= 10 && r + n > 10 && g_uiW) {   // UI screen constants: c10 = (2/1280, -2/UIheight, ...)
+    if (f && r <= 10 && r + n > 10 && g_uiW && !InOverlay()) {   // UI screen constants: c10 = (2/1280, -2/UIheight, ...)
         const float* c = f + (10 - r) * 4; float want = -2.0f / (1280.0f * g_uiH / g_uiW);
         if (fabsf(c[0] - 0.0015625f) < 1e-6f && fabsf(c[1] - want) < 2e-6f && !g_uiArmed) g_uiArmed = true;
         // build 031: the map screen draws its GUI in pixels of the buffer: c10 = (2/W, -2/H)
@@ -2784,6 +2801,7 @@ typedef BOOL(WINAPI* GCR_t)(HWND, LPRECT);
 static GCR_t oGCR; static int g_clientVR = 1;
 static bool IsGameTopWindow(HWND h) {
     if (!h || GetAncestor(h, GA_ROOT) != h || GetWindow(h, GW_OWNER)) return false;
+    wchar_t cls[16] = L""; GetClassNameW(h, cls, 16); if (!wcscmp(cls, L"#32770")) return false;   // build 158: a message box is never the game (its layout needs the real size)
     DWORD pid = 0; GetWindowThreadProcessId(h, &pid);
     return pid == GetCurrentProcessId();
 }
@@ -2879,6 +2897,7 @@ static void HookD3D(IDirect3D9* d3d) {
 // ---------------------------------------------------------------- exports
 extern "C" {
 IDirect3D9* WINAPI Direct3DCreate9(UINT sdk) {
+    vrstart::CheckNow(nullptr);   // build 158: only if the game has not read its settings yet
     auto f = Real<IDirect3D9*(WINAPI*)(UINT)>("Direct3DCreate9");
     IDirect3D9* d = nullptr;
     if (g_useEx) {   // build 018: hand the game a D3D9Ex object (it is an IDirect3D9 too)
@@ -2996,6 +3015,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved) {
     HookDesktop();
     DetectGame();   // build 094
     HookFiles();
+    vrstart::Init(h, dir, g_ini);   // build 158: start-up check
     LogFlush();
     return TRUE;
 }
