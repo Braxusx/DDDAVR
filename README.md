@@ -3,9 +3,9 @@
 Dragon's Dogma: Dark Arisen VR mod with native stereo rendering and DLSS / DXVK support, for the Steam and GOG releases.
 
 - Full native stereo (each eye rendered from its own camera) with head tracking around the game's third-person view
-- First person view (F4, or RB + a long press of the right stick): eye at the character's eyes, own body visible, bow reticle at
+- First person view (F4, or hold the right stick click): eye at the character's eyes, own body visible, bow reticle at
   the arrow's landing point
-- World scale: launcher slider and in-game menu (Insert, Left / Right); automatic recentring at start
+- World scale: launcher slider and in-game VR menu (Insert, or a double click of the right stick); automatic recentring at start
 - NVIDIA DLSS / DLAA through a 64-bit helper process (the game itself is 32-bit)
 - Optional DXVK (Vulkan) with a "Building shader cache" notice in the headset
 - Extended draw distance: Game Default, 2X (performance impact), 3X (extreme performance impact)
@@ -16,20 +16,19 @@ Dragon's Dogma: Dark Arisen VR mod with native stereo rendering and DLSS / DXVK 
 
 ## Install
 
-Download the release zip and run `DragonsDogmaVR-Launcher_<version>.exe`: pick your game folder, press **Install VR mod**, then **PLAY**.
-Start your OpenXR runtime (Virtual Desktop, SteamVR, Meta Quest Link...) first. See the README in the zip for the manual install.
+1. Download the release zip and unpack it.
+2. Connect your headset to your PC (Virtual Desktop, SteamVR, Meta Quest Link...).
+3. Run `DragonsDogmaVR-Launcher_<version>.exe` and click the green button. It installs the mod, puts the game's settings right
+   and starts the game. Then put your headset on.
 
-### Game settings (required)
+See the README in the zip for the manual install.
 
-Before playing in VR, set these in the game's own graphics options (they're easy to miss):
+### Start-up check (0.8.7)
 
-- **V-Sync:** Off
-- **Screen mode:** Windowed
-- **Frame rate:** Variable
-
-Also keep **View Range** at **Farthest** (the launcher's Distance Scaling builds on it).
-
-The launcher (0.8.1+) checks these in the game's `config.ini` and offers **Fix game settings** (it keeps a backup, `config_before_vr_mod.ini`).
+Before the game opens, the mod looks for what would keep VR from working: the game's settings, missing mod files, the 32-bit OpenXR
+runtime, and OpenXR add-ons of other programs. A message says what it found and what to do, and can fix most of it in the same start.
+The game's `config.ini` is backed up once as `config_before_vr_mod.ini`. For VR the game needs V-Sync off, windowed mode, a variable
+frame rate and View Range at Farthest.
 
 ## Building
 

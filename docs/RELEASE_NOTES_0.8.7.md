@@ -12,6 +12,9 @@
 - A yellow and pink picture on the HUD panel, with the real HUD in the wrong place. The likely cause is another program, such as a frame rate counter, drawing on top of the game.
 - PCs where the OpenXR program is only set up for 64-bit games: the matching 32-bit one is now found and used for this game.
 - OpenXR add-ons of other programs that are broken or crash the game can be turned off for Dragon's Dogma only. ReShade's is always off.
+- DLSS didn't work after a manual install of 0.8.6: `nvngx_dlss.dll` was missing from the zip's `manual_install` folder. It's back.
 - When DLSS can't start, the log now gives the real reason.
 
 **Updating:** open the new launcher and click the green button. Your settings are kept.
+
+Steam and GOG. Mod build 158. The zip holds `DragonsDogmaVR-Launcher_0.8.7.exe`, `manual_install/`, `licenses/` and `README.txt`.
