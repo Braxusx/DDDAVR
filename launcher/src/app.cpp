@@ -291,16 +291,22 @@ static void ReadyCard(HWND hwnd) {
     {   const char* t = !g_app.game.valid ? "GAME NOT FOUND" : !s.installed ? "INSTALL REQUIRED" : g_app.running ? "NOW PLAYING" : s.outdated || s.incomplete || !g_app.cfg.issues.empty() ? "ALMOST READY" : "READY TO PLAY";
         ImFont* f = theme::g_fonts.capsLg; float sp = 2.0f * g_s, tw = theme::SpacedCapsWidth(f, t, sp);
         ImVec2 c = ImGui::GetCursorScreenPos(); theme::SpacedCaps(dl, f, ImVec2(c.x + (W - tw) * 0.5f, c.y), ok ? theme::Teal() : theme::Warn(), t, sp);
-        ImGui::Dummy(ImVec2(W, f->FontSize + 10 * g_s)); }
-    {   // progress-style bar: how ready the setup is (game found, mod installed, runtime present)
-        int steps = (g_app.game.valid ? 1 : 0) + (s.installed && !s.outdated ? 1 : 0) + (g_app.runtime.found ? 1 : 0);
-        float frac = steps / 3.0f; ImVec2 c = ImGui::GetCursorScreenPos(); float h = 6 * g_s;
-        dl->AddRectFilled(c, ImVec2(c.x + W, c.y + h), IM_COL32(44, 41, 44, 255), h);
-        if (frac > 0) dl->AddRectFilled(c, ImVec2(c.x + W * frac, c.y + h), theme::Gold(), h);
+        ImGui::Dummy(ImVec2(W, f->FontSize + 14 * g_s)); }
+    {   // 0.8.7: the button comes first, right under the banner: nobody has to scroll for it
+        const bool fix = ok && (!g_app.cfg.issues.empty() || s.outdated || s.incomplete);
+        const char* label = g_app.running ? "RUNNING" : g_app.game.valid && !s.installed ? "INSTALL AND PLAY" : fix ? "FIX AND PLAY" : "PLAY";
+        float bw = std::min(420 * g_s, W - 22 * g_s); ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (W - bw) * 0.5f - 11 * g_s);
+        if (theme::PlayButton(label, g_app.game.valid && !g_app.busy && !g_app.running, bw)) g_app.playNow = true;
+        ImGui::Dummy(ImVec2(W, 14 * g_s)); }
+    {   // progress-style bar: how ready the setup is (game found, mod installed, runtime present, game settings)
+        int steps = (g_app.game.valid ? 1 : 0) + (s.installed && !s.outdated && !s.incomplete ? 1 : 0) + (g_app.runtime.found ? 1 : 0) + (g_app.cfg.issues.empty() ? 1 : 0);
+        float frac = steps / 4.0f; ImVec2 c = ImGui::GetCursorScreenPos(); float h = 6 * g_s; const float bar = W - 22 * g_s;
+        dl->AddRectFilled(c, ImVec2(c.x + bar, c.y + h), IM_COL32(44, 41, 44, 255), h);
+        if (frac > 0) dl->AddRectFilled(c, ImVec2(c.x + bar * frac, c.y + h), theme::Gold(), h);
         ImGui::Dummy(ImVec2(W, h + 4 * g_s));
         char l[64]; snprintf(l, sizeof l, "%d%%", (int)std::round(frac * 100));
         ImGui::PushFont(theme::g_fonts.bold); ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme::Gold()), "%s", l); ImGui::PopFont();
-        ImGui::SameLine(); ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme::Muted()), "%s", !g_app.game.valid ? "Game folder needed" : !s.installed ? "VR mod not installed" : s.outdated ? "Update available: Reinstall" : ("Dragon's Dogma VR " + std::string(kModVersion)).c_str());
+        ImGui::SameLine(); ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme::Muted()), "%s", !g_app.game.valid ? "Game folder needed" : !s.installed ? "VR mod not installed" : s.outdated ? "Update available" : ("Dragon's Dogma VR " + std::string(kModVersion)).c_str());
         std::string rt = g_app.runtime.found ? "Runtime: " + g_app.runtime.name : "No OpenXR runtime";
         float rw = ImGui::CalcTextSize(rt.c_str()).x; ImGui::SameLine(ImGui::GetCursorPosX() + 0); ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - rw - 22 * g_s));
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme::Muted()), "%s", rt.c_str());
@@ -309,13 +315,16 @@ static void ReadyCard(HWND hwnd) {
         ImVec2 c = ImGui::GetCursorScreenPos(); float h = ImGui::GetTextLineHeight() + 14 * g_s;
         dl->AddRectFilled(c, ImVec2(c.x + W - 22 * g_s, c.y + h), IM_COL32(24, 23, 26, 255), 4 * g_s); dl->AddRectFilled(c, ImVec2(c.x + 2.5f * g_s, c.y + h), theme::Gold());
         ImGui::PushFont(theme::g_fonts.small);
-        dl->AddText(ImVec2(c.x + 14 * g_s, c.y + (h - ImGui::GetTextLineHeight()) * 0.5f), theme::Muted(), ok ? "How to play:  1. Connect your headset to this PC   2. Click PLAY   3. Put your headset on" : "Requires: a PC VR headset with an OpenXR runtime  \xe2\x80\xa2  DirectX 11 graphics card  \xe2\x80\xa2  NVIDIA RTX for DLSS (optional)");
+        dl->AddText(ImVec2(c.x + 14 * g_s, c.y + (h - ImGui::GetTextLineHeight()) * 0.5f), theme::Muted(), g_app.game.valid ? "How to play:  1. Connect your headset to this PC   2. Click the green button   3. Put your headset on" : "Requires: a PC VR headset with an OpenXR runtime  \xe2\x80\xa2  DirectX 11 graphics card  \xe2\x80\xa2  NVIDIA RTX for DLSS (optional)");
         ImGui::PopFont();
         ImGui::Dummy(ImVec2(W, h + 8 * g_s));
     }
     {   // 0.8.1: the game's own settings the VR mod needs
         const GameConfig& gc = g_app.cfg; const bool files = ok && (s.outdated || s.incomplete);
-        if (!gc.issues.empty() || files) {
+        if (!g_app.game.valid) {
+            theme::Dot(theme::Warn()); theme::Wrapped("The game wasn't found on this PC. Scroll down to Game Folders, click Browse and choose the folder with DDDA.exe in it.", theme::Text());
+            ImGui::Dummy(ImVec2(W, 4 * g_s));
+        } else if (!gc.issues.empty() || files) {
             theme::Dot(theme::Warn()); ImGui::PushFont(theme::g_fonts.bold); ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme::Warn()), "A few things need fixing. Click the green button: it fixes them and starts the game."); ImGui::PopFont();
             if (files) theme::Bullet(s.incomplete ? "Some of the VR mod's files are missing or damaged." : "The VR mod in the game folder isn't the version of this launcher.");
             for (const auto& i : gc.issues) theme::Bullet(i.c_str());
@@ -329,16 +338,14 @@ static void ReadyCard(HWND hwnd) {
             ImGui::Dummy(ImVec2(W, 4 * g_s));
         }
     }
-    const bool fix = ok && (!g_app.cfg.issues.empty() || s.outdated || s.incomplete);
-    const char* label = g_app.running ? "RUNNING" : g_app.game.valid && !s.installed ? "INSTALL AND PLAY" : fix ? "FIX AND PLAY" : "PLAY";
-    float bw = (label[0] == 'P' || label[0] == 'R' ? 170 : label[0] == 'F' ? 220 : 270) * g_s; ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (W - bw) * 0.5f - 11 * g_s);
-    if (theme::PlayButton(label, g_app.game.valid && !g_app.busy && !g_app.running, bw)) g_app.playNow = true;
     theme::EndCard();
 }
 static void PageMainDraw(HWND hwnd) {
     theme::Banner("Dragon's Dogma: Dark Arisen VR", "A VIRTUAL REALITY MOD");
     ImGui::Indent(34 * g_s); ImGui::PushTextWrapPos(ImGui::GetContentRegionMax().x - 34 * g_s);
     float W = ImGui::GetContentRegionMax().x - 34 * g_s - ImGui::GetCursorPosX();
+    ReadyCard(hwnd);
+    ImGui::Dummy(ImVec2(1, 10 * g_s));
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(IM_COL32(206, 199, 188, 255)));
     ImGui::TextWrapped("Full Native Stereo with DLSS, DXVK support, and optional effects and interface settings");
     ImGui::PopStyleColor();
@@ -439,8 +446,6 @@ static void PageMainDraw(HWND hwnd) {
     if (theme::Button("Create desktop shortcut")) DesktopShortcut();
     ImGui::SameLine(); ImGui::AlignTextToFramePadding(); theme::Wrapped("A shortcut to this launcher on your desktop.", theme::Muted());
     theme::EndCard();
-    ImGui::Dummy(ImVec2(1, 10 * g_s));
-    ReadyCard(hwnd);
     ImGui::Dummy(ImVec2(1, 24 * g_s));
     (void)W;
     ImGui::PopTextWrapPos(); ImGui::Unindent(34 * g_s);

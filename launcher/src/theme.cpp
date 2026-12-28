@@ -214,24 +214,24 @@ bool Button(const char* label, bool primary, bool enabled, float width) {
 }
 bool PlayButton(const char* label, bool enabled, float width) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImVec2 c = ImGui::GetCursorScreenPos(); float h = 44 * g_s;
+    ImVec2 c = ImGui::GetCursorScreenPos(); float h = 68 * g_s;
     ImGui::BeginDisabled(!enabled);
     bool pressed = ImGui::InvisibleButton("##play", ImVec2(width, h));
     bool hov = enabled && ImGui::IsItemHovered(), act = enabled && ImGui::IsItemActive();
     ImGui::EndDisabled();
     ImU32 top = !enabled ? IM_COL32(60, 74, 64, 255) : act ? IM_COL32(52, 170, 96, 255) : hov ? IM_COL32(86, 214, 134, 255) : IM_COL32(72, 196, 118, 255);
     ImU32 bot = !enabled ? IM_COL32(46, 56, 50, 255) : act ? IM_COL32(36, 138, 76, 255) : IM_COL32(48, 160, 92, 255);
-    if (enabled) for (int i = 4; i >= 1; --i) dl->AddRectFilled(ImVec2(c.x - i * 2.0f * g_s, c.y - i * 2.0f * g_s), ImVec2(c.x + width + i * 2.0f * g_s, c.y + h + i * 2.0f * g_s), IM_COL32(72, 196, 118, hov ? 14 : 8), 8 * g_s + i * 2 * g_s);
-    dl->AddRectFilled(c, ImVec2(c.x + width, c.y + h), bot, 7 * g_s);
-    dl->AddRectFilled(c, ImVec2(c.x + width, c.y + h * 0.55f), top, 7 * g_s, ImDrawFlags_RoundCornersTop);
+    if (enabled) for (int i = 4; i >= 1; --i) dl->AddRectFilled(ImVec2(c.x - i * 2.0f * g_s, c.y - i * 2.0f * g_s), ImVec2(c.x + width + i * 2.0f * g_s, c.y + h + i * 2.0f * g_s), IM_COL32(72, 196, 118, hov ? 14 : 8), 11 * g_s + i * 2 * g_s);
+    dl->AddRectFilled(c, ImVec2(c.x + width, c.y + h), bot, 10 * g_s);
+    dl->AddRectFilled(c, ImVec2(c.x + width, c.y + h * 0.55f), top, 10 * g_s, ImDrawFlags_RoundCornersTop);
     dl->AddRectFilled(ImVec2(c.x, c.y + h * 0.4f), ImVec2(c.x + width, c.y + h * 0.55f), top);
-    ImFont* f = g_fonts.caps; float sp = 2.6f * g_s;
-    float tw = SpacedCapsWidth(f, label, sp) + 22 * g_s;
+    ImFont* f = g_fonts.capsLg; float sp = 2.6f * g_s;   // 0.8.7: the big button at the top of the main page
+    float tw = SpacedCapsWidth(f, label, sp) + 30 * g_s;
     float x = c.x + (width - tw) * 0.5f, y = c.y + (h - f->FontSize) * 0.5f;
     ImU32 tc = enabled ? IM_COL32(12, 30, 18, 255) : IM_COL32(120, 132, 124, 255);
     // a small "play" triangle before the word
-    dl->AddTriangleFilled(ImVec2(x, y + 1 * g_s), ImVec2(x, y + f->FontSize - 1 * g_s), ImVec2(x + 10 * g_s, y + f->FontSize * 0.5f), tc);
-    SpacedCaps(dl, f, ImVec2(x + 22 * g_s, y), tc, label, sp);
+    dl->AddTriangleFilled(ImVec2(x, y + 2 * g_s), ImVec2(x, y + f->FontSize - 2 * g_s), ImVec2(x + 15 * g_s, y + f->FontSize * 0.5f), tc);
+    SpacedCaps(dl, f, ImVec2(x + 30 * g_s, y), tc, label, sp);
     if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     return pressed && enabled;
 }
